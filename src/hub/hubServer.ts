@@ -15,6 +15,7 @@ import {
   type RegisteredWindowEntry,
 } from "./registry.js";
 import { resolveRoute, type RoutePathInfo } from "./resolveRoute.js";
+import type { TunnelState } from "./tunnelMonitor.js";
 
 export interface HubServerOptions {
   port: number;
@@ -46,7 +47,8 @@ export interface HubServerHandle {
     publicUrl?: string;
     publicProvider?: "ngrok" | "cloudflare";
     staticDomain?: string;
-    tunnelState?: "connected" | "reconnecting" | "error" | "stopped";
+    tunnelState?: TunnelState;
+    tunnelDetail?: string;
   }): Promise<void>;
   setAuthHashes(sharedTokenHash?: string, namedTokenHashes?: string[]): void;
   setRouteRootToFocusedWindow(enabled: boolean): void;
@@ -152,9 +154,8 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
   let publicProvider = options.publicProvider;
   let staticDomain = options.staticDomain;
   const configHash = options.configHash;
-  let tunnelState: "connected" | "reconnecting" | "error" | "stopped" = publicUrl
-    ? "connected"
-    : "stopped";
+  let tunnelState: TunnelState = publicUrl ? "connected" : "stopped";
+  let tunnelDetail: string | undefined;
   const allowedOrigins = options.allowedOrigins ?? [];
   const idleShutdownMs = options.idleShutdownMs ?? 60_000;
   const healthIntervalMs = options.healthIntervalMs ?? 15_000;
@@ -230,6 +231,7 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
         staticDomain,
         configHash,
         tunnelState,
+        tunnelDetail,
         startedAt,
       };
       reg.hub = hubInfo;
@@ -285,7 +287,8 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
         healthFailures.delete(slug);
       } else {
         const count = (healthFailures.get(slug) ?? 0) + 1;
-        if (count >= 2) {
+        // A live window heartbeats every 5s. While it does, a missed probe only means it is busy.
+        if (count >= 2 && Date.now() - entry.lastHeartbeat > 60_000) {
           windows.delete(slug);
           healthFailures.delete(slug);
           changed = true;
@@ -343,73 +346,105 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
       headers["x-forwarded-host"] = req.headers.host;
     }
 
-    const controller = new AbortController();
-    const timeoutHandle = setTimeout(
-      () => controller.abort(new Error("UPSTREAM_TIMEOUT")),
-      upstreamTimeoutMs,
-    );
-    const onClientClose = () => {
-      if (!res.writableFinished) {
-        controller.abort(new Error("CLIENT_DISCONNECTED"));
+    if (body?.length) {
+      headers["content-length"] = String(body.length);
+    }
+
+    // Plain node:http with a new connection per call: a pooled one can be closed by the window
+    // just as it is reused, which cannot be told apart from a lost reply and so is unsafe to retry.
+    const attempt = () =>
+      new Promise<void>((resolve, reject) => {
+        const upstreamReq = http.request(
+          targetUrl,
+          { method: req.method, headers, agent: false },
+          (upstream) => {
+            const responseHeaders = { ...upstream.headers };
+            delete responseHeaders["transfer-encoding"];
+            delete responseHeaders.connection;
+            delete responseHeaders["keep-alive"];
+            res.writeHead(upstream.statusCode ?? 502, responseHeaders);
+            res.flushHeaders();
+            upstream.on("error", reject);
+            upstream.on("aborted", () => reject(new Error("aborted")));
+            upstream.on("end", resolve);
+            upstream.pipe(res);
+          },
+        );
+        const timer = setTimeout(
+          () => upstreamReq.destroy(new Error("UPSTREAM_TIMEOUT")),
+          upstreamTimeoutMs,
+        );
+        const onClientClose = () => {
+          if (!res.writableFinished) {
+            upstreamReq.destroy(new Error("CLIENT_DISCONNECTED"));
+          }
+        };
+        res.on("close", onClientClose);
+        upstreamReq.on("error", reject);
+        upstreamReq.on("close", () => {
+          clearTimeout(timer);
+          res.off("close", onClientClose);
+          reject(new Error("closed")); // no-op once settled
+        });
+        upstreamReq.end(body);
+      });
+
+    const failure = async (): Promise<NodeJS.ErrnoException | undefined> => {
+      for (let tries = 0; ; tries++) {
+        try {
+          await attempt();
+          return undefined;
+        } catch (err) {
+          // Refused means the call never arrived, so trying again cannot run it twice.
+          if ((err as NodeJS.ErrnoException).code !== "ECONNREFUSED" || tries >= 3) {
+            return err as NodeJS.ErrnoException;
+          }
+          await new Promise((r) => setTimeout(r, 300));
+        }
       }
     };
-    res.on("close", onClientClose);
 
-    try {
-      const upstream = await fetch(targetUrl, {
-        method: req.method,
-        headers,
-        body: body && body.length > 0 ? new Uint8Array(body) : undefined,
-        redirect: "manual",
-        signal: controller.signal,
-      });
-
-      const responseHeaders: Record<string, string> = {};
-      upstream.headers.forEach((value, key) => {
-        const lower = key.toLowerCase();
-        if (lower === "transfer-encoding" || lower === "connection") {
-          return;
-        }
-        responseHeaders[key] = value;
-      });
-      const responseBuf = Buffer.from(await upstream.arrayBuffer());
-      if (!res.writableEnded) {
-        res.writeHead(upstream.status, responseHeaders);
-        res.end(responseBuf);
-      }
-    } catch {
-      if (res.writableEnded || controller.signal.reason?.message === "CLIENT_DISCONNECTED") {
-        return;
-      }
-      if (controller.signal.reason?.message === "UPSTREAM_TIMEOUT") {
-        sendJson(res, 504, {
-          jsonrpc: "2.0",
-          id: rpcId,
-          error: {
-            code: -32000,
-            message: `Upstream window "${entry.slug}" timed out after ${Math.round(upstreamTimeoutMs / 1000)}s.`,
-            data: { code: "PROJECT_UNAVAILABLE" },
-          },
-        });
-        return;
-      }
-      windows.delete(entry.slug);
-      healthFailures.delete(entry.slug);
-      await persistRegistry().catch(() => undefined);
-      refreshIdleTimer();
-      sendJson(res, 503, {
+    const err = await failure();
+    if (!err || err.message === "CLIENT_DISCONNECTED") {
+      return;
+    }
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    options.log?.warn(`Forward to "${entry.slug}" failed: ${err.code ?? err.message}`);
+    const reply = (status: number, code: number, message: string) =>
+      sendJson(res, status, {
         jsonrpc: "2.0",
         id: rpcId,
-        error: {
-          code: -32002,
-          message: `Project "${entry.name}" (${entry.slug}) closed or became unreachable.`,
-          data: { code: "PROJECT_UNAVAILABLE" },
-        },
+        error: { code, message, data: { code: "PROJECT_UNAVAILABLE" } },
       });
-    } finally {
-      clearTimeout(timeoutHandle);
-      res.off("close", onClientClose);
+    if (err.message === "UPSTREAM_TIMEOUT") {
+      reply(
+        504,
+        -32000,
+        `Upstream window "${entry.slug}" timed out after ${Math.round(upstreamTimeoutMs / 1000)}s.`,
+      );
+      return;
     }
+    if (err.code !== "ECONNREFUSED") {
+      reply(
+        503,
+        -32002,
+        `Project "${entry.name}" (${entry.slug}) dropped this request before replying. It is still open: check whether the action already took effect, then try again.`,
+      );
+      return;
+    }
+    // Nothing is listening any more. If the window is alive, its next heartbeat re-registers it.
+    windows.delete(entry.slug);
+    healthFailures.delete(entry.slug);
+    await persistRegistry().catch(() => undefined);
+    refreshIdleTimer();
+    reply(
+      503,
+      -32002,
+      `Project "${entry.name}" (${entry.slug}) closed or became unreachable. If VS Code is still open, try again in 10 seconds.`,
+    );
   };
 
   const verifyHubControlSecret = (req: http.IncomingMessage): boolean => {
@@ -443,8 +478,11 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
     }
 
     const origin = getHubRequestOrigin(req);
+    // Clients refuse sign-in unless the metadata names the exact address they were given
     const metaSuffix =
-      pathInfo.mode === "locked" ? `/p/${encodeURIComponent(pathInfo.slug)}/mcp` : "";
+      pathInfo.mode === "locked"
+        ? `/p/${encodeURIComponent(pathInfo.slug)}${targetSubPath}`
+        : targetSubPath;
     const wwwAuth = {
       "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${metaSuffix}"`,
     };
@@ -560,7 +598,10 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
     );
   };
 
-  const server = http.createServer(async (req, res) => {
+  const handleRequest = async (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
     const pathname = url.pathname;
 
@@ -576,6 +617,7 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
         port: boundPort,
         publicUrl: publicUrl ?? null,
         tunnelState,
+        tunnelDetail: tunnelDetail ?? null,
         windowCount: windows.size,
         windows: Array.from(windows.values()).map((w) => ({
           slug: w.slug,
@@ -699,6 +741,8 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
           slug,
           port: boundPort,
           publicUrl: publicUrl ?? null,
+          tunnelState,
+          tunnelDetail,
           localBaseUrl: `http://127.0.0.1:${boundPort}`,
         });
         return;
@@ -718,9 +762,9 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
           if (typeof parsed.exposed === "boolean") {
             existing.exposed = parsed.exposed;
           }
-          await persistRegistry();
+          await persistRegistry().catch(() => undefined); // antivirus can lock the file for a moment
         }
-        sendJson(res, 200, { ok: Boolean(existing) });
+        sendJson(res, 200, { ok: Boolean(existing), publicUrl, tunnelState, tunnelDetail });
         return;
       }
 
@@ -803,7 +847,25 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
     }
 
     sendJson(res, 404, { error: "NOT_FOUND" });
+  };
+
+  const server = http.createServer((req, res) => {
+    // An escaped rejection would end the daemon, and with it every connected chat.
+    handleRequest(req, res).catch((err: unknown) => {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (err instanceof URIError || code === "ERR_INVALID_URL") {
+        sendJson(res, 400, { error: "BAD_REQUEST" });
+      } else if (err instanceof BodyTooLargeError) {
+        sendJson(res, 413, { error: "BODY_TOO_LARGE" });
+      } else {
+        options.log?.error(`Hub request failed: ${String(err)}`);
+        sendJson(res, 500, { error: "HUB_ERROR" });
+      }
+    });
   });
+  // Outlive the tunnel's idle connections, so it never reuses one we have just closed.
+  server.keepAliveTimeout = 75_000;
+  server.headersTimeout = 80_000;
 
   await new Promise<void>((resolve, reject) => {
     const onError = (err: Error) => reject(err);
@@ -847,11 +909,8 @@ export async function startHubServer(options: HubServerOptions): Promise<HubServ
       publicUrl = info.publicUrl;
       publicProvider = info.publicProvider;
       staticDomain = info.staticDomain;
-      if (info.tunnelState) {
-        tunnelState = info.tunnelState;
-      } else {
-        tunnelState = publicUrl ? "connected" : "stopped";
-      }
+      tunnelState = info.tunnelState ?? (publicUrl ? "connected" : "stopped");
+      tunnelDetail = info.tunnelDetail;
       await persistRegistry();
     },
     setAuthHashes(nextShared, nextNamed) {

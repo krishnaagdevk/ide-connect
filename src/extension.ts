@@ -454,6 +454,10 @@ function registerCommands(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("ideconnect.history.copyPatch", (node) =>
       withBoot(() => fileHistoryController?.copyPatch(node))(),
     ),
+    vscode.commands.registerCommand("ideconnect.addSkill", async () => {
+      const { addSkill } = await import("./skills/addSkill.js");
+      await addSkill();
+    }),
     vscode.commands.registerCommand("ideconnect.setAgentApiKey", async () => {
       const { AGENT_SECRET_KEYS } = await import("./agent/createProvider.js");
       const picked = await vscode.window.showQuickPick(

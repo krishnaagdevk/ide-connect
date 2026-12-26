@@ -41,6 +41,8 @@ export class AppServices {
   /** Session grants for local ports / process input, keyed by principal (survives per-request PermissionManagers). */
   readonly portGrants = new Set<string>();
   readonly processInputGrants = new Set<string>();
+  /** Ports IDEConnect itself listens on: chats must not reach them through http_request. */
+  readonly ownPorts = new Set<number>();
   editHistory: EditHistoryStore;
   fileHistory?: FileHistoryStore;
 
@@ -107,6 +109,7 @@ export class AppServices {
   }
 
   disposeExecution(): void {
+    this.jobs?.disposeAll();
     this.processes?.disposeAll();
   }
 }

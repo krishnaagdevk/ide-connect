@@ -197,6 +197,22 @@ describe("McpOAuthHandler", () => {
       assert(refreshed.access_token.startsWith("local_oauth_"));
       assert.notEqual(refreshed.refresh_token, tokens.refresh_token);
 
+      // The reply can be lost in the tunnel; the client then repeats the request.
+      const repeat = (clientId: string) =>
+        fetch(`${baseUrl}/oauth/token`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            grant_type: "refresh_token",
+            refresh_token: tokens.refresh_token,
+            client_id: clientId,
+          }),
+        });
+      const again = await repeat(reg.client_id);
+      assert.equal(again.status, 200);
+      assert.deepEqual(await again.json(), refreshed);
+      assert.equal((await repeat("lb_client_someone_else")).status, 400);
+
       const wrongClient = await fetch(`${baseUrl}/oauth/token`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },

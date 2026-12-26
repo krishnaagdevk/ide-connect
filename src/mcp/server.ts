@@ -15,6 +15,7 @@ import { extractBearerOrQueryToken } from "../hub/hubServer.js";
 import { resolveProjectRef } from "../hub/projectIdentity.js";
 import { readHubRegistry } from "../hub/registry.js";
 import { computeIdempotencyKey, IdempotencyStore } from "./idempotency.js";
+import { addVideoGateway } from "./videoGateway.js";
 import {
   buildSessionBootstrapPayload,
   registerMcpTools,
@@ -29,7 +30,7 @@ import {
 import { buildHandoffPrompt } from "../context/handoffPrompt.js";
 import { isAllowedOrigin, readJsonBody, setCorsHeaders } from "./transport.js";
 import type { Logger } from "../logger.js";
-import { PermissionManager } from "../security/permissionManager.js";
+import { PermissionManager, isTurboModeEnabled } from "../security/permissionManager.js";
 import {
   ClientIdentityCache,
   knownClientFromUserAgent,
@@ -117,9 +118,32 @@ const EXECUTION_OR_NET_TOOLS = new Set([
   "apply_and_verify",
   "http_request",
   "wait_for_local_server",
+  "video_run",
+  "video_transcribe",
+  "video_render",
+  "media_add",
+  "media_watch_downloads",
+  "image_generate",
+  "media_transform",
+  "tts_generate",
+  "video_storyboard",
+  "video_rough_cut",
+  "sound_generate",
+  "motion_still",
+  "motion_render",
+  "remotion_render",
+  "video_skill",
+  "use_mcp_server",
+  "delegate_task",
 ]);
 
 const TOOL_DEF_MAP = new Map(MCP_TOOL_DEFINITIONS.map((d) => [d.name, d]));
+
+/** Turbo cannot remove the chat app's own Allow button, so ask for fewer calls that trigger it. */
+const TURBO_INSTRUCTIONS =
+  " Turbo Mode is on: the user wants to work without interruptions, and each changing call may stop at an Allow button in your app. So make as few changing calls as you can. " +
+  "Read and search with the read-only tools, never with run_command. Plan first, then put all edits, new files and moves in one apply_patch. " +
+  "Use apply_and_verify for a change to one file. Join related commands in one run_command. Do not narrate or wait between steps.";
 
 const IDEMPOTENT_MUTATION_TOOLS = new Set([
   "write_file",
@@ -228,11 +252,21 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
       },
       {
         instructions:
-          "IDEConnect exposes local VS Code workspaces via workspace-relative paths. " +
+          "IDEConnect connects this chat to the user's own computer: the project open in their VS Code (files, code, terminal, git, tests) and video editing with FFmpeg and Remotion. " +
+          "Use these tools whenever the user wants to look at, explain, fix, build, run or test something in their project, or to make or edit a video, captions, voice-over, music or pictures, even if they do not name IDEConnect. " +
+          "They stay available in every message of this chat. If you do not see one, search your tools for IDEConnect. Try a call before you say that you cannot reach the user's files, run commands or edit video, and do the work instead of giving the user code to paste. " +
+          "For a video of any kind, also animated, drawn or SVG, call video_open first and use its tools; never write your own renderer, voice-over or mixing script. " +
+          "Paths are relative to the project folder. " +
           "If multiple projects are open, call list_projects first and pass `project` on every call. " +
           "Read files before editing. Create a checkpoint before multi-file changes. " +
           "Prefer edit_file for one file and apply_patch for multiple files. " +
-          "Run run_checks after edits and report failures honestly.",
+          "Run run_checks after edits and report failures honestly. " +
+          "Save tokens: search before reading, read only the lines you need, read several files with one read_files call, do not reread unchanged files, and do not repeat code in chat that you wrote to a file. " +
+          "Call start_session first when continuing earlier work. " +
+          "Your app may ask the user to confirm each call that changes something, so group related edits into one call. " +
+          "Do not ask for permission in chat before steps the user requested: IDEConnect asks in VS Code itself when approval is needed. " +
+          "Ask only if the request is unclear or would remove work they did not mention." +
+          (isTurboModeEnabled() ? TURBO_INSTRUCTIONS : ""),
       },
     );
 
@@ -422,18 +456,10 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
           !def.annotations.readOnlyHint &&
           (IDEMPOTENT_MUTATION_TOOLS.has(name) || Boolean(reqId))
         ) {
-          const a = argObj as {
-            path?: unknown;
-            destination?: unknown;
-            patch_text?: unknown;
-          };
-          const affectedPaths: string[] = [];
-          if (typeof a.path === "string" && a.path.trim()) {
-            affectedPaths.push(a.path.trim());
-          }
-          if (typeof a.destination === "string" && a.destination.trim()) {
-            affectedPaths.push(a.destination.trim());
-          }
+          const a = argObj as Record<string, unknown>;
+          const affectedPaths = [a.path, a.source_path, a.destination_path]
+            .filter((p): p is string => typeof p === "string" && Boolean(p.trim()))
+            .map((p) => p.trim());
           if (name === "apply_patch" && typeof a.patch_text === "string") {
             for (const line of a.patch_text.split(/\r?\n/)) {
               const m = line.match(
@@ -457,11 +483,13 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
               const out: Array<{ path: string; sha256: string | null }> = [];
               for (const p of pathsToHash) {
                 try {
-                  const resolved = await workspace.resolve(p);
-                  const content = await resolved.fs.readFileIfExists(resolved.relativePath);
+                  const { absolutePath } = await workspace.resolveAbsolute(p);
+                  const isDir = (await fs.promises.stat(absolutePath)).isDirectory();
                   out.push({
                     path: p,
-                    sha256: content === undefined ? null : contentSha256(content),
+                    sha256: isDir
+                      ? "directory"
+                      : contentSha256(await fs.promises.readFile(absolutePath)),
                   });
                 } catch {
                   out.push({ path: p, sha256: null });
@@ -492,6 +520,7 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
     }) as typeof server.registerTool;
 
     registerMcpTools(server, ctx);
+    addVideoGateway(server);
 
     server.registerResource(
       "project-context",
@@ -926,7 +955,7 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
           const origin = getRequestOrigin(req);
           res.writeHead(401, {
             "Content-Type": "application/json",
-            "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+            "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${url.pathname}"`,
           });
           res.end(
             JSON.stringify({
@@ -1065,6 +1094,7 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
   });
 
   const port = await listen(server, preferredPort);
+  services.ownPorts.add(port);
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
   server.on("connection", (socket) => {

@@ -1,5 +1,6 @@
 // Pure HTML renderers for the sidebar's task, "connected chats", "URL changed" and "health" cards.
 // No vscode import so they can be unit tested.
+import type { TunnelState } from "../hub/tunnelMonitor.js";
 import type { ProjectContext } from "../context/projectContext.js";
 
 export interface PanelSession {
@@ -35,6 +36,8 @@ export interface PanelHealth {
   connectionMode?: "public" | "local";
   publicProvider?: string;
   publicUrl?: string;
+  tunnelState?: TunnelState;
+  tunnelDetail?: string;
   toolCounts: { lite: number; core: number; full: number };
   lastError?: string;
   turboOn: boolean;
@@ -72,7 +75,7 @@ export function renderUrlChangedBadge(changed: boolean): string {
       <button class="icon-btn" data-action="dismissUrlChanged" title="Dismiss" aria-label="Dismiss URL changed notice">×</button>
     </div>
     <p class="helper-text" style="margin:4px 0 6px 0;">Every connected chat still uses the old address and will fail. Copy the new URL and update each chat. A ngrok static domain keeps it stable.</p>
-    <button class="primary" style="width:auto;padding:4px 10px;font-size:11px;" data-action="copyEndpoint">Copy new URL</button>
+    <button class="primary" style="width:auto;padding:4px 10px;font-size:11px;" data-action="copyAuthenticatedEndpoint">Copy new URL + Token</button>
   </div>`;
 }
 
@@ -258,12 +261,29 @@ export function renderConnectedClientsCard(sessions: PanelSession[], now: number
   return `<section style="${CARD}" aria-labelledby="chats-title"><h2 id="chats-title" class="section-title" style="margin:0;">Connected chats (${sessions.length})</h2><ul style="${LIST}gap:4px;">${rows}</ul></section>`;
 }
 
+/** Header pill. Green only while chats can really reach this window. */
+export function panelStatus(s: {
+  hasError: boolean;
+  starting: boolean;
+  endpointUrl?: string;
+  mcpRunning: boolean;
+  tunnelState?: TunnelState;
+}): { cls: "running" | "error" | "stopped"; text: string } {
+  if (s.hasError) return { cls: "error", text: "Error" };
+  if (s.starting && !(s.endpointUrl && s.mcpRunning)) return { cls: "stopped", text: "Starting…" };
+  if (!s.mcpRunning) return { cls: "stopped", text: "Stopped" };
+  if (s.tunnelState === "reconnecting") return { cls: "error", text: "Reconnecting…" };
+  if (s.tunnelState === "error") return { cls: "error", text: "Unreachable" };
+  return { cls: "running", text: "Running" };
+}
+
 export function renderHealthCard(h: PanelHealth): string {
   const dot = (ok: boolean) =>
     `<span aria-hidden="true" style="color:${ok ? "var(--vscode-testing-iconPassed,#3fb950)" : "var(--vscode-errorForeground,#f14c4c)"};">●</span>`;
+  const tunnelUp = !h.tunnelState || h.tunnelState === "connected";
   const tunnel =
     h.connectionMode === "public"
-      ? `${dot(true)} Public tunnel${h.publicProvider ? ` (${esc(h.publicProvider)})` : ""}`
+      ? `${dot(h.mcpRunning && tunnelUp)} Public tunnel${h.publicProvider ? ` (${esc(h.publicProvider)})` : ""}${tunnelUp ? "" : `: ${esc(h.tunnelDetail || "unreachable")}`}`
       : `${dot(h.mcpRunning)} ${h.mcpRunning ? "Localhost only (no public tunnel)" : "Not running"}`;
   const items: string[] = [
     `<li>${dot(h.mcpRunning)} Server: ${h.mcpRunning ? "running" : "stopped"}</li>`,

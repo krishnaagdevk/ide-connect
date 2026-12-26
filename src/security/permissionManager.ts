@@ -54,6 +54,13 @@ export function runWithApprovalHeartbeat<T>(
   return approvalHeartbeatStorage.run(heartbeat, fn);
 }
 
+/** Turbo = legacy flag OR autonomy full/unrestricted. */
+export function isTurboModeEnabled(): boolean {
+  const cfg = vscode.workspace.getConfiguration("ideconnect");
+  const autonomy = cfg.get<string>("autonomy", "ask");
+  return autonomy === "full" || autonomy === "unrestricted" || cfg.get<boolean>("turboMode", false);
+}
+
 export class PermissionManager {
   private static readonly approvalQueue = new ApprovalQueue();
 
@@ -148,13 +155,8 @@ export class PermissionManager {
     return this.toolPermissions.isBlocked(toolName);
   }
 
-  /** Turbo = legacy flag OR autonomy full/unrestricted. Must match ConnectionService.isTurboMode. */
   isTurboMode(): boolean {
-    const cfg = vscode.workspace.getConfiguration("ideconnect");
-    const autonomy = cfg.get<AutonomyLevel>("autonomy", "ask");
-    return (
-      autonomy === "full" || autonomy === "unrestricted" || cfg.get<boolean>("turboMode", false)
-    );
+    return isTurboModeEnabled();
   }
 
   private getAutonomyLevel(): AutonomyLevel {
@@ -894,6 +896,50 @@ export class PermissionManager {
         const decision = choice === "Allow" ? "allow" : "deny";
         this.logPermissionResult("http_request", url, decision === "allow" ? "granted" : "denied");
         return decision;
+      },
+    );
+  }
+
+  /** For tools that send something off this machine. `scope` is what a session grant covers. */
+  requestExternalPermission(
+    toolName: string,
+    request: { what: string; target: string; scope: string; details?: string[] },
+  ): Promise<PermissionDecision> {
+    const { what, target, scope, details } = request;
+    return this.runExclusively(
+      { operation: toolName, target, payload: target, risk: "high", isMutating: true },
+      async (remainingMs) => {
+        const fast = this.checkPolicy(toolName, target.slice(0, 120));
+        if (fast !== "prompt") {
+          return fast;
+        }
+        const key = `${this.principalKey()}::${toolName}::${scope}`;
+        if (this.allowedLocalPorts.has(key)) {
+          return "allow";
+        }
+        const sessionLabel = `Allow ${scope} (Session)`;
+        const prompt = buildApprovalPrompt({
+          what,
+          target: target.length > 600 ? `${target.slice(0, 600)}…` : target,
+          risk: "high",
+          client: this.clientLabel(),
+          details,
+          sessionLabel,
+        });
+        const choice = await this.showPromptWithTimeout(
+          toolName,
+          target.slice(0, 120),
+          prompt.message,
+          false,
+          remainingMs,
+          ...prompt.buttons,
+        );
+        if (choice === sessionLabel) {
+          this.allowedLocalPorts.add(key);
+        }
+        const allowed = choice === ALLOW || choice === sessionLabel;
+        this.logPermissionResult(toolName, target.slice(0, 120), allowed ? "granted" : "denied");
+        return allowed ? "allow" : "deny";
       },
     );
   }

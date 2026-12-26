@@ -10,6 +10,10 @@ export interface JobRunOptions {
   owner?: string;
   syncBudgetMs: number;
   maxLifetimeMs: number;
+  /** Runs this program directly instead of passing `command` to a shell. */
+  program?: { file: string; args: string[]; env?: Record<string, string> };
+  /** Called once when the job ends, whether or not anyone is still polling it. */
+  onDone?: (result: JobFinishedResult) => void;
 }
 
 export interface JobFinishedResult {
@@ -96,6 +100,7 @@ export class JobManager {
       options.cwd,
       options.shell,
       options.owner,
+      options.program,
     );
     const jobId = started.processId;
     const startedAt = Date.now();
@@ -143,6 +148,10 @@ export class JobManager {
       evict.unref?.();
     });
 
+    if (options.onDone) {
+      job.donePromise.then(options.onDone).catch(() => undefined);
+    }
+
     this.jobsById.set(jobId, job);
     this.activeKeyToId.set(options.key, jobId);
     return job;
@@ -153,7 +162,10 @@ export class JobManager {
     while (true) {
       const summary = this.processes.getSummary(job.jobId);
       if (!summary || summary.status !== "running") {
-        const out = this.processes.readOutput(job.jobId);
+        // No summary: the manager was shut down while this job ran
+        const out = summary
+          ? this.processes.readOutput(job.jobId)
+          : { stdout: "", stderr: "", status: "stopped" };
         return {
           kind: "done",
           jobId: job.jobId,

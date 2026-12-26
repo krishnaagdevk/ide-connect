@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerMcpTools, type ToolHandlersContext } from "../mcp/tools.js";
+import { addVideoGateway } from "../mcp/videoGateway.js";
 import { getToolAnnotations, isToolInProfile, type ToolProfile } from "../mcp/toolDefinitions.js";
 import type { LlmToolSpec } from "./types.js";
 
@@ -46,6 +47,7 @@ export class McpToolBridge implements AgentToolExecutor {
       ...ctx,
       getClientLabel: () => "IDEConnect Agent",
     });
+    addVideoGateway(this.server);
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     this.clientTransport = clientTransport;
@@ -98,7 +100,7 @@ export class McpToolBridge implements AgentToolExecutor {
     const content = Array.isArray(res.content) ? res.content : [];
     const text = content
       .map((c) =>
-        typeof c === "object" && c && "text" in c ? String((c as { text: unknown }).text) : "",
+        c.type === "text" ? c.text : c.type === "image" ? "[image: not shown in this chat]" : "",
       )
       .filter(Boolean)
       .join("\n");

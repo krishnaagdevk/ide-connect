@@ -5,7 +5,7 @@ Recorded per client for IDEConnect MCP profiles (`lite`, `core`, `full`). Blank 
 | Client | Default Profile | Free Plan Allowed? | Date | Profile Tried | Tools Shown | Call Timeout Observed | Approval Behaviour | Notes |
 |--------|-----------------|--------------------|------|---------------|-------------|-----------------------|--------------------|-------|
 | Claude.ai | `core` | | | | | | | URL-only connector (uses per-connection URL token) |
-| ChatGPT | `core` | | | | | | | URL-only connector (uses per-connection URL token) |
+| ChatGPT | `core` | | | | | | | OAuth 2.0 PKCE S256, URL without a token |
 | Gemini Web | `lite` | | | | | | | OAuth 2.0 PKCE S256 |
 | Grok | `lite` | | | | | | | |
 | Kimi | `lite` | | | | | | | |

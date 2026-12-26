@@ -22,8 +22,11 @@ export async function showStatusMenu(connectionService: ConnectionService): Prom
 
   // Status indicator item
   if (isRunning) {
+    const down = state.tunnelState === "reconnecting" || state.tunnelState === "error";
     items.push({
-      label: `$(pass-filled) IDEConnect: Running`,
+      label: down
+        ? `$(warning) IDEConnect: chats cannot connect${state.tunnelDetail ? ` (${state.tunnelDetail})` : ""}`
+        : `$(pass-filled) IDEConnect: Running`,
       description: isPublic
         ? providerLabel
           ? `Public (${providerLabel})`
@@ -32,7 +35,7 @@ export async function showStatusMenu(connectionService: ConnectionService): Prom
       detail: endpoint ? `Endpoint: ${endpoint}` : undefined,
       action: async () => {
         if (endpoint) {
-          await connectionService.copyConnectorUrl();
+          await connectionService.copyAuthenticatedConnectorUrl();
         }
       },
     });
@@ -66,14 +69,14 @@ export async function showStatusMenu(connectionService: ConnectionService): Prom
   // Action: Copy MCP Endpoint
   if (isRunning && endpoint) {
     items.push({
-      label: "$(copy) Copy MCP Endpoint",
-      detail: endpoint,
-      action: () => connectionService.copyConnectorUrl(),
-    });
-    items.push({
-      label: "$(key) Copy MCP Endpoint (with token, for Claude)",
+      label: "$(key) Copy URL + Token",
       detail: "Copies URL with access_token query parameter for URL-only clients",
       action: () => connectionService.copyAuthenticatedConnectorUrl(),
+    });
+    items.push({
+      label: "$(copy) Copy MCP Endpoint (no token, for ChatGPT / Gemini Web)",
+      detail: endpoint,
+      action: () => connectionService.copyConnectorUrl(),
     });
     for (const target of [
       "gemini",
@@ -115,7 +118,7 @@ export async function showStatusMenu(connectionService: ConnectionService): Prom
   items.push({
     label: turbo ? "$(zap) Turbo Mode: ON (Click to disable)" : "$(zap) Enable Turbo Mode",
     detail: turbo
-      ? "All file, terminal, and HTTP operations run without VS Code prompts"
+      ? "All file, terminal, and HTTP operations run without VS Code prompts (chat apps may still ask on their side)"
       : "Skip all VS Code approval dialogs for Gemini, Claude, and ChatGPT",
     action: () => connectionService.toggleTurboMode().then(() => undefined),
   });

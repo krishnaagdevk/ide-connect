@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { spawn } from "node:child_process";
 import type { PublicTunnelProvider } from "../tunnel/types.js";
 import type { HubDaemonConfig } from "./hubDaemon.js";
+import type { TunnelState } from "./tunnelMonitor.js";
 import {
   defaultHubBaseDir,
   getOrCreateHubSecret,
@@ -30,30 +31,47 @@ export interface EnsureHubOptions {
   ngrokAllowEphemeralFallback?: boolean;
   cloudflaredPath?: string;
   allowedOrigins?: string[];
+  /** Rejoining after a dropped heartbeat: keep a hub another window started with other settings. */
+  acceptAnyConfig?: boolean;
 }
+
+/** Raise when the daemon changes, so an updated extension replaces a daemon still running old code. */
+const HUB_PROTOCOL = 2;
 
 export interface HubConnectionInfo {
   port: number;
   localBaseUrl: string;
   publicUrl?: string;
-  tunnelState?: "connected" | "reconnecting" | "error" | "stopped";
+  tunnelState?: TunnelState;
+  tunnelDetail?: string;
   hubSecret: string;
 }
 
 export function computeHubConfigHash(
   options: Pick<
     EnsureHubOptions,
-    "requireAuth" | "publicEnabled" | "publicProvider" | "ngrokStaticDomain" | "allowedOrigins"
+    | "requireAuth"
+    | "publicEnabled"
+    | "publicProvider"
+    | "ngrokAuthtoken"
+    | "ngrokStaticDomain"
+    | "ngrokAllowEphemeralFallback"
+    | "cloudflaredPath"
+    | "allowedOrigins"
   >,
 ): string {
   return crypto
     .createHash("sha256")
     .update(
       JSON.stringify({
+        protocol: HUB_PROTOCOL,
         requireAuth: options.requireAuth,
         publicEnabled: options.publicEnabled,
         publicProvider: options.publicProvider,
+        ngrokAuthtoken: options.ngrokAuthtoken?.trim() ?? "",
         ngrokStaticDomain: options.ngrokStaticDomain ?? "",
+        ngrokAllowEphemeralFallback: options.ngrokAllowEphemeralFallback ?? false,
+        cloudflaredPath: options.cloudflaredPath?.trim() ?? "",
         allowedOrigins: options.allowedOrigins ?? [],
       }),
     )
@@ -180,7 +198,7 @@ export async function ensureHubRunning(options: EnsureHubOptions): Promise<HubCo
   if (existingReg.hub && isProcessAlive(existingReg.hub.pid)) {
     const healthy = await probeHubHealth(existingReg.hub.port, hubSecret);
     if (healthy) {
-      if (!existingReg.hub.configHash || existingReg.hub.configHash === configHash) {
+      if (options.acceptAnyConfig || existingReg.hub.configHash === configHash) {
         let reusable: HubProcessInfo | undefined = existingReg.hub;
         if (needsPublic && !reusable.publicUrl) {
           // Its tunnel is still connecting: wait for it rather than opening a second one,
@@ -196,6 +214,7 @@ export async function ensureHubRunning(options: EnsureHubOptions): Promise<HubCo
             localBaseUrl: reusable.localBaseUrl,
             publicUrl: reusable.publicUrl,
             tunnelState: reusable.tunnelState,
+            tunnelDetail: reusable.tunnelDetail,
             hubSecret,
           };
         }
@@ -293,8 +312,16 @@ export async function ensureHubRunning(options: EnsureHubOptions): Promise<HubCo
     port: started.port,
     localBaseUrl: started.localBaseUrl,
     publicUrl: started.publicUrl,
+    tunnelState: started.tunnelState,
+    tunnelDetail: started.tunnelDetail,
     hubSecret,
   };
+}
+
+export interface HubTunnelStatus {
+  publicUrl?: string;
+  tunnelState?: TunnelState;
+  tunnelDetail?: string;
 }
 
 export async function registerWindowWithHub(
@@ -312,7 +339,7 @@ export async function registerWindowWithHub(
     sharedTokenHash?: string;
     namedTokenHashes?: string[];
   },
-): Promise<{ publicUrl?: string; localBaseUrl: string }> {
+): Promise<HubTunnelStatus & { localBaseUrl: string }> {
   const res = await nodeFetch(`http://127.0.0.1:${hub.port}/_hub/register`, {
     method: "POST",
     headers: {
@@ -325,13 +352,16 @@ export async function registerWindowWithHub(
   if (!res.ok) {
     throw new Error(`Hub registration failed (${res.status})`);
   }
-  const body = (await res.json()) as { publicUrl?: string | null; localBaseUrl: string };
+  const body = (await res.json()) as HubTunnelStatus & { localBaseUrl: string };
   return {
     publicUrl: body.publicUrl ?? undefined,
+    tunnelState: body.tunnelState,
+    tunnelDetail: body.tunnelDetail,
     localBaseUrl: body.localBaseUrl,
   };
 }
 
+/** Undefined when the hub did not answer; `registered: false` when it no longer knows this window. */
 export async function sendHubHeartbeat(
   hub: HubConnectionInfo,
   payload: {
@@ -340,7 +370,7 @@ export async function sendHubHeartbeat(
     dirty?: boolean;
     exposed?: boolean;
   },
-): Promise<boolean> {
+): Promise<(HubTunnelStatus & { registered: boolean }) | undefined> {
   try {
     const res = await nodeFetch(`http://127.0.0.1:${hub.port}/_hub/heartbeat`, {
       method: "POST",
@@ -352,12 +382,17 @@ export async function sendHubHeartbeat(
       signal: AbortSignal.timeout(2_000),
     });
     if (!res.ok) {
-      return false;
+      return undefined;
     }
-    const body = (await res.json()) as { ok?: boolean };
-    return body.ok === true;
+    const body = (await res.json()) as HubTunnelStatus & { ok?: boolean };
+    return {
+      registered: body.ok === true,
+      publicUrl: body.publicUrl,
+      tunnelState: body.tunnelState,
+      tunnelDetail: body.tunnelDetail,
+    };
   } catch {
-    return false;
+    return undefined;
   }
 }
 

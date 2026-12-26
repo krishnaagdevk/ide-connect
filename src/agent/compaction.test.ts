@@ -36,6 +36,43 @@ describe("compactMessages", () => {
   });
 });
 
+describe("compacted tool results", () => {
+  const project = "[project: demo]\n";
+  const filler = Array.from({ length: 8 }, (): LlmMessage => ({ role: "user", content: "u" }));
+  const tool = (content: string): LlmMessage => ({
+    role: "tool",
+    toolCallId: "c",
+    toolName: "run_command",
+    content: project + content,
+  });
+
+  it("keeps the first real line and does not call every result an error", () => {
+    const [out] = compactMessages([tool(`exit 0\n${"x".repeat(4000)}`), ...filler], 500);
+    assert.match(out.content, /exit 0/);
+    assert.doesNotMatch(out.content, /error/);
+  });
+
+  it("shrinks large arguments of old calls but keeps the small ones", () => {
+    const [out] = compactMessages(
+      [
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            { id: "c", name: "write_file", arguments: { path: "a.ts", content: "y".repeat(9000) } },
+          ],
+        },
+        tool("ok"),
+        ...filler,
+      ],
+      500,
+    );
+    const args = out.toolCalls![0].arguments;
+    assert.equal(args.path, "a.ts");
+    assert.ok(String(args.content).length < 300);
+  });
+});
+
 describe("history helpers", () => {
   const call = (id: string) => ({ id, name: "read_file", arguments: {} });
   const result = (id: string, content: string): LlmMessage => ({

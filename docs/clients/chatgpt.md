@@ -1,6 +1,6 @@
 # Connecting ChatGPT to IDEConnect
 
 1. Start IDEConnect in VS Code with a public HTTPS tunnel.
-2. In ChatGPT Developer/MCP connector settings, add the IDEConnect `/mcp/core` URL via OAuth or a per-connection token.
+2. In ChatGPT Developer/MCP connector settings, add the IDEConnect `/mcp` URL (**Copy MCP Endpoint**, without a token), set Authentication to **OAuth**, and leave Client ID, Client secret and the icon empty. On the sign-in page, paste your IDEConnect token.
 3. Run **IDEConnect: Copy agent instructions** -> **ChatGPT** and paste into ChatGPT custom instructions.
 4. Keep VS Code visible while ChatGPT works so approval prompts do not time out after 45 seconds.

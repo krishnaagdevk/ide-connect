@@ -117,6 +117,15 @@ describe("IDEConnect Hub Server", () => {
         unauth.headers.get("www-authenticate") ?? "",
         /\.well-known\/oauth-protected-resource/,
       );
+      // Sign-in works only if the metadata names the address the client was given
+      for (const at of ["/mcp", "/mcp/core", "/mcp/lite", "/p/app-1111/mcp"]) {
+        const refused = await fetch(`http://127.0.0.1:${hub.port}${at}`, {
+          method: "POST",
+          body: "{}",
+        });
+        const link = refused.headers.get("www-authenticate") ?? "";
+        assert.ok(link.endsWith(`/.well-known/oauth-protected-resource${at}"`), link);
+      }
 
       // Invalid JSON -> -32700 parse error
       const badJson = await fetch(`http://127.0.0.1:${hub.port}/mcp`, {

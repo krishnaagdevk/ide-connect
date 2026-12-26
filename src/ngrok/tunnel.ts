@@ -1,5 +1,5 @@
 import type { Listener } from "@ngrok/ngrok";
-import { getNgrokForward } from "./loadNgrok.js";
+import { getNgrok } from "./loadNgrok.js";
 import type { Logger } from "../logger.js";
 import type { PublicTunnelHandle } from "../tunnel/types.js";
 
@@ -9,6 +9,8 @@ export interface NgrokTunnelOptions {
   staticDomain?: string;
   /** When false (default), failing to bind `staticDomain` throws instead of falling back to a random URL. */
   allowEphemeralFallback?: boolean;
+  /** ngrok lost ("closed") or regained ("connected") its connection. */
+  onStatusChange?: (status: string) => void;
 }
 
 export type NgrokDomainMode = "static" | "ephemeral";
@@ -22,6 +24,16 @@ const STATIC_DOMAIN_BACKOFFS_MS = [2_000, 4_000, 8_000];
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** A dead session may never answer; don't let that block a restart. */
+async function settleWithin(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([work, new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function startNgrokTunnel(
@@ -40,7 +52,7 @@ export async function startNgrokTunnel(
     log.info(`ngrok static domain requested: ${staticDomain}`);
     for (let attempt = 0; attempt <= STATIC_DOMAIN_BACKOFFS_MS.length; attempt++) {
       try {
-        return await connectNgrok(localPort, authtoken, log, staticDomain, "static");
+        return await connectNgrok(localPort, options, log, staticDomain, "static");
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         log.error(
@@ -62,22 +74,26 @@ export async function startNgrokTunnel(
     log.info("Falling back to ephemeral ngrok URL…");
   }
 
-  return connectNgrok(localPort, authtoken, log, undefined, "ephemeral");
+  return connectNgrok(localPort, options, log, undefined, "ephemeral");
 }
 
 async function connectNgrok(
   localPort: number,
-  authtoken: string,
+  options: NgrokTunnelOptions,
   log: Logger,
   domain: string | undefined,
   domainMode: NgrokDomainMode,
 ): Promise<NgrokTunnelHandle> {
   let listener: Listener;
   try {
-    const forward = await getNgrokForward();
-    listener = await forward({
+    const ngrok = await getNgrok();
+    listener = await ngrok.forward({
       addr: localPort,
-      authtoken,
+      authtoken: options.authtoken.trim(),
+      // The SDK caches one session per process and keeps handing it out after it died
+      // ("failed to open muxado stream"), so every start must ask for a fresh one.
+      force_new_session: true,
+      ...(options.onStatusChange ? { onStatusChange: options.onStatusChange } : {}),
       ...(domain ? { domain } : {}),
     });
   } catch (err: unknown) {
@@ -108,12 +124,15 @@ async function connectNgrok(
     provider: "ngrok",
     domainMode,
     async stop() {
-      try {
-        await listener.close();
-        log.info("ngrok stopped");
-      } catch (err: unknown) {
-        log.error(err instanceof Error ? err.message : "Failed to stop ngrok");
+      // Closing the listener leaves the session online, still holding the static domain.
+      for (const close of [() => listener.close(), async () => (await getNgrok()).kill()]) {
+        try {
+          await settleWithin(close(), 3_000);
+        } catch (err: unknown) {
+          log.warn(`ngrok stop: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
+      log.info("ngrok stopped");
     },
   };
 }

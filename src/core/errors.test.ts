@@ -16,7 +16,7 @@ test("LB-P2-T01: every IDEConnectErrorCode has a non-empty next_step without men
   }
 });
 
-test("LB-P2-T01: toolErrorFromIDEConnect returns text + JSON envelope + structuredContent", () => {
+test("LB-P2-T01: toolErrorFromIDEConnect returns text + JSON envelope, once each", () => {
   const err = new IDEConnectError("USER_PERMISSION_DENIED", "User clicked Deny");
   const res = toolErrorFromIDEConnect(err);
   assert.equal(res.isError, true);
@@ -27,7 +27,7 @@ test("LB-P2-T01: toolErrorFromIDEConnect returns text + JSON envelope + structur
   assert.equal(parsed.error.code, "USER_PERMISSION_DENIED");
   assert.equal(parsed.error.retryable, false);
   assert.ok(parsed.error.next_step.includes("The user declined"));
-  assert.deepEqual(res.structuredContent, parsed);
+  assert.ok(!("structuredContent" in res), "a third copy costs every chat tokens");
 });
 
 test("LB-P2-T01: toIDEConnectError converts plain Error into coded IDEConnectError", () => {

@@ -140,6 +140,8 @@ export class ProcessManager {
     cwd: string,
     shell?: string,
     owner?: string,
+    /** Runs this program directly, without a shell; `command` is then only the label shown. */
+    program?: { file: string; args: string[]; env?: Record<string, string> },
   ): { processId: string; pid: number | undefined; status: "running" } {
     this.pruneFinished();
     let runningCount = 0;
@@ -167,14 +169,16 @@ export class ProcessManager {
     }
 
     const id = randomUUID();
-    const { executable, args } = resolveShellInvocation(command, shell);
+    const { executable, args } = program
+      ? { executable: program.file, args: program.args }
+      : resolveShellInvocation(command, shell);
 
     const child = spawn(executable, args, {
       cwd,
       windowsHide: true,
       detached: process.platform !== "win32",
       stdio: "pipe",
-      env: buildChildEnv(),
+      env: { ...buildChildEnv(), ...program?.env },
       shell: false,
     }) as ChildProcessWithoutNullStreams;
 
@@ -199,8 +203,7 @@ export class ProcessManager {
       }
     };
 
-    const append = (stream: "out" | "err", chunk: Buffer) => {
-      const str = chunk.toString("utf8");
+    const append = (stream: "out" | "err", str: string) => {
       if (stream === "out") {
         entry.stdout.append(str);
       } else {
@@ -216,6 +219,9 @@ export class ProcessManager {
       notifyListeners(stream, str);
     };
 
+    // Decoding per stream keeps a character that is split across two chunks intact
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => append("out", d));
     child.stderr.on("data", (d) => append("err", d));
 

@@ -1,3 +1,5 @@
+import { stopDelegations } from "../mcp/agentTools.js";
+import { closeExternalClients } from "../mcp/externalMcp.js";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -5,7 +7,7 @@ import * as path from "node:path";
 import type * as vscode from "vscode";
 import { runAgent } from "../agent/agentLoop.js";
 import { buildSnapshot, parseSnapshot } from "../agent/conversationStore.js";
-import { createAgentProvider } from "../agent/createProvider.js";
+import { AGENT_SECRET_KEYS, createAgentProvider } from "../agent/createProvider.js";
 import { DEFAULT_MODELS, contextWindowFor } from "../agent/modelInfo.js";
 import { buildAgentSystemPrompt, loadProjectInstructions } from "../agent/systemPrompt.js";
 import { McpToolBridge } from "../agent/toolBridge.js";
@@ -91,6 +93,12 @@ export async function runCli(args: CliArgs, hooks: RunCliHooks = {}): Promise<nu
     workspace.workspaceFolders = [{ uri: Uri.file(root), name: path.basename(root), index: 0 }];
     const context = createCliExtensionContext(storageDir);
     services = AppServices.create(context as unknown as vscode.ExtensionContext);
+    // delegate_task starts helpers with the same model and key as this run
+    setCliConfig("ideconnect", "agent.provider", args.provider);
+    setCliConfig("ideconnect", "agent.model", args.model ?? "");
+    setCliConfig("ideconnect", "agent.baseUrl", args.baseUrl ?? "");
+    setCliConfig("ideconnect", "agent.maxIterations", args.maxIterations);
+    await context.secrets.store(AGENT_SECRET_KEYS[args.provider], apiKey);
     await services.bindWorkspace(
       workspace.workspaceFolders as unknown as readonly vscode.WorkspaceFolder[],
     );
@@ -268,6 +276,8 @@ export async function runCli(args: CliArgs, hooks: RunCliHooks = {}): Promise<nu
     hooks.signal?.removeEventListener("abort", onExternalAbort);
     setCliPromptHandler(undefined);
     await bridge?.close();
+    stopDelegations();
+    await closeExternalClients();
     services?.processes?.disposeAll();
     fs.rmSync(storageDir, { recursive: true, force: true });
   }

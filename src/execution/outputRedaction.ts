@@ -1,3 +1,5 @@
+import { stripAnsi } from "../ui/shareFormat.js";
+
 const REDACTION_PATTERNS: RegExp[] = [
   /\b(sk-ant-[a-zA-Z0-9_-]{20,})\b/g,
   /\b(sk-(?:proj|svcacct)-[a-zA-Z0-9_-]{20,})\b/g,
@@ -95,6 +97,29 @@ export function redactSecrets(text: string): string {
     });
   }
   return out;
+}
+
+/** Drops what costs a chat tokens and says nothing: colours, overwritten progress, repeated lines. */
+export function compactOutput(text: string): string {
+  const out: string[] = [];
+  let same = 0;
+  const endRun = () => {
+    if (same > 3) {
+      out.splice(out.length - same + 1, same - 1, `… [the line above ${same - 1} more times]`);
+    }
+  };
+  for (const raw of stripAnsi(text).split("\n")) {
+    const line = raw.replace(/\r+$/, "").replace(/^[^]*\r/, "");
+    if (line.trim() !== "" && line === out.at(-1)) {
+      same++;
+    } else {
+      endRun();
+      same = 1;
+    }
+    out.push(line);
+  }
+  endRun();
+  return out.join("\n");
 }
 
 export function truncateUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {

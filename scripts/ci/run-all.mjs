@@ -31,6 +31,8 @@ runStep("Typecheck", npm, ["run", "typecheck"]);
 runStep("Test 3–5,7 unit+integration (headless)", npm, ["test"]);
 runStep("Test 3–5,7 CI integration suite", npx, [
   "tsx",
+  "--import",
+  "./src/testing/registerVscodeStub.mjs",
   "--test",
   "scripts/ci/ci.integration.test.ts",
   "scripts/ci/mcp-http.integration.test.ts",

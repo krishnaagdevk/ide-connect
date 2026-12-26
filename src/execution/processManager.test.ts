@@ -9,9 +9,8 @@ describe("ProcessManager", () => {
     const pm = new ProcessManager(EXECUTION_LIMIT_DEFAULTS);
     const cmd = process.platform === "win32" ? "echo proc-ok" : "echo proc-ok";
     const { processId } = pm.startProcess(cmd, os.tmpdir());
-    await new Promise((r) => setTimeout(r, 500));
-    const out = pm.readOutput(processId);
-    assert.ok(out.stdout.includes("proc-ok") || out.status === "exited");
+    const out = await pm.waitForOutput(processId, { pattern: "proc-ok", timeoutMs: 15_000 });
+    assert.equal(out.matched, true);
     await pm.stopProcess(processId, true);
     pm.disposeAll();
   });

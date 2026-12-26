@@ -1,3 +1,12 @@
+/** The chat apps own these prompts; IDEConnect can only make them rarer. */
+export const CHAT_PROMPT_HELP = [
+  "These buttons belong to the chat app, so Turbo Mode cannot press or hide them.",
+  "Claude: choose Always allow in the prompt, once per tool.",
+  "ChatGPT: choose to remember the approval in the prompt. It lasts for that conversation, so stay in one chat and do not refresh it.",
+  "Gemini: choose Always allow if it is offered. Google requires a confirmation for changes, so it may ask again.",
+  "While Turbo is on, IDEConnect also tells each chat to group its changes into fewer calls. Start a new chat to pick that up.",
+].join("\n\n");
+
 export interface TurboIndicator {
   text: string;
   tooltip: string;

@@ -1,6 +1,7 @@
 import { CONNECTOR_PANEL_CSS } from "./connectorPanelStyles.js";
-import { MCP_TOOL_DEFINITIONS, isToolInProfile } from "../mcp/toolDefinitions.js";
+import { MCP_TOOL_DEFINITIONS, isToolInProfile, VIDEO_STEPS } from "../mcp/toolDefinitions.js";
 import {
+  panelStatus,
   renderConnectedClientsCard,
   renderTaskCard,
   renderLiveActivity,
@@ -21,6 +22,7 @@ import {
   resolveNgrokAuthtokenSecure,
   storeNgrokAuthtoken,
 } from "../ngrok/secrets.js";
+import type { TunnelState } from "../hub/tunnelMonitor.js";
 import { formatFriendlyError, type FriendlyError } from "./friendlyError.js";
 import { renderPermissionsScreenBody } from "./permissionsViewHtml.js";
 import { formatApprovalSummary } from "../security/approvalSummary.js";
@@ -48,6 +50,9 @@ export interface ConnectorPanelState {
   lockedProjectUrl?: string;
   localPort?: number;
   connectionMode?: "public" | "local";
+  /** Whether chats can reach the public URL, as last checked. Undefined in localhost mode. */
+  tunnelState?: TunnelState;
+  tunnelDetail?: string;
   publicProvider?: PublicTunnelProvider;
   projectSlug?: string;
   projectExposed?: boolean;
@@ -917,6 +922,8 @@ export class ConnectorPanel implements vscode.WebviewViewProvider {
       endpointUrl: state.publicUrl,
       localPort: state.localPort,
       connectionMode: state.connectionMode ?? (ngrokEnabled ? "public" : "local"),
+      tunnelState: state.tunnelState,
+      tunnelDetail: state.tunnelDetail,
       publicProvider: state.publicProvider ?? publicProvider,
       projectSlug: state.projectSlug,
       projectExposed: state.projectExposed ?? true,
@@ -968,6 +975,8 @@ export class ConnectorPanel implements vscode.WebviewViewProvider {
     lockedProjectUrl?: string;
     localPort?: number;
     connectionMode: "public" | "local";
+    tunnelState?: TunnelState;
+    tunnelDetail?: string;
     publicProvider?: PublicTunnelProvider;
     projectSlug?: string;
     projectExposed: boolean;
@@ -1007,6 +1016,8 @@ export class ConnectorPanel implements vscode.WebviewViewProvider {
       lockedProjectUrl,
       localPort,
       connectionMode,
+      tunnelState,
+      tunnelDetail,
       publicProvider,
       projectSlug,
       projectExposed,
@@ -1060,6 +1071,8 @@ ${CONNECTOR_PANEL_CSS}
       lockedProjectUrl,
       localPort,
       connectionMode,
+      tunnelState,
+      tunnelDetail,
       publicProvider,
       projectSlug,
       projectExposed,
@@ -1301,6 +1314,8 @@ ${CONNECTOR_PANEL_CSS}
     lockedProjectUrl?: string;
     localPort?: number;
     connectionMode: "public" | "local";
+    tunnelState?: TunnelState;
+    tunnelDetail?: string;
     publicProvider?: PublicTunnelProvider;
     projectSlug?: string;
     projectExposed: boolean;
@@ -1349,8 +1364,9 @@ ${CONNECTOR_PANEL_CSS}
     view: TaskView,
     sessions: PanelSession[],
   ): string {
-    const counts = { lite: 0, core: 0, full: MCP_TOOL_DEFINITIONS.length };
-    for (const t of MCP_TOOL_DEFINITIONS) {
+    const offered = MCP_TOOL_DEFINITIONS.filter((t) => !VIDEO_STEPS.has(t.name));
+    const counts = { lite: 0, core: 0, full: offered.length };
+    for (const t of offered) {
       if (isToolInProfile(t.name, "lite")) counts.lite++;
       if (isToolInProfile(t.name, "core")) counts.core++;
     }
@@ -1362,6 +1378,8 @@ ${CONNECTOR_PANEL_CSS}
         connectionMode: state.connectionMode,
         publicProvider: state.publicProvider,
         publicUrl: state.publicUrl,
+        tunnelState: state.tunnelState,
+        tunnelDetail: state.tunnelDetail,
         toolCounts: counts,
         lastError: state.error,
         turboOn: Boolean(state.turboMode),
@@ -1546,6 +1564,8 @@ ${CONNECTOR_PANEL_CSS}
     lockedProjectUrl?: string;
     localPort?: number;
     connectionMode: "public" | "local";
+    tunnelState?: TunnelState;
+    tunnelDetail?: string;
     publicProvider?: PublicTunnelProvider;
     projectSlug?: string;
     projectExposed?: boolean;
@@ -1574,6 +1594,8 @@ ${CONNECTOR_PANEL_CSS}
       endpointUrl,
       lockedProjectUrl,
       connectionMode,
+      tunnelState,
+      tunnelDetail,
       publicProvider,
       projectSlug,
       projectExposed = true,
@@ -1609,21 +1631,13 @@ ${CONNECTOR_PANEL_CSS}
       ? `Re-apply undone edit to ${lastRedoableFile}`
       : "No undone AI edits to redo";
 
-    let statusClass = "stopped";
-    let statusText = "Stopped";
-    if (friendlyError) {
-      statusClass = "error";
-      statusText = "Error";
-    } else if (starting && !endpointUrl) {
-      statusClass = "stopped";
-      statusText = "Starting…";
-    } else if (mcpRunning) {
-      statusClass = "running";
-      statusText = "Running";
-    } else if (starting) {
-      statusClass = "stopped";
-      statusText = "Starting…";
-    }
+    const { cls: statusClass, text: statusText } = panelStatus({
+      hasError: Boolean(friendlyError),
+      starting,
+      endpointUrl,
+      mcpRunning,
+      tunnelState,
+    });
 
     const modeLabel =
       connectionMode === "public"
@@ -1737,6 +1751,17 @@ ${CONNECTOR_PANEL_CSS}
       }
 
       ${
+        mcpRunning && !friendlyError && (tunnelState === "reconnecting" || tunnelState === "error")
+          ? `
+        <div class="alert alert-error" role="status">
+          <div>${tunnelState === "error" ? "Chats cannot reach this computer." : "Chats cannot reach this computer right now. Reconnecting automatically…"}</div>
+          ${tunnelDetail ? `<div class="helper-text" style="margin:4px 0 0 0;word-break:break-word;">${escapeHtml(tunnelDetail)}</div>` : ""}
+        </div>
+      `
+          : ""
+      }
+
+      ${
         warning && !friendlyError
           ? `
         <div class="alert alert-warn" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -1768,11 +1793,11 @@ ${CONNECTOR_PANEL_CSS}
               : ""
           }
           <div class="btn-grid-2x2">
-            <button class="primary" data-action="copyEndpoint" title="Copy MCP Endpoint (Gemini Web / OAuth)" ${!endpointUrl ? "disabled" : ""}>
-              <span class="btn-icon" aria-hidden="true">⎘</span> Copy Endpoint
+            <button class="primary" data-action="copyAuthenticatedEndpoint" title="Default. For Claude, Grok and other URL-only clients (includes ?access_token=...)" ${!endpointUrl ? "disabled" : ""}>
+              <span class="btn-icon" aria-hidden="true">⎘</span> Copy URL + Token
             </button>
-            <button class="primary" data-action="copyAuthenticatedEndpoint" title="Required for ChatGPT &amp; Claude (includes ?access_token=...)" ${!endpointUrl ? "disabled" : ""}>
-              Copy URL + Token (ChatGPT / Claude)
+            <button class="secondary" data-action="copyEndpoint" title="Copy MCP Endpoint without a token (ChatGPT / Gemini Web / OAuth)" ${!endpointUrl ? "disabled" : ""}>
+              Copy Endpoint
             </button>
             <button class="secondary" data-action="copyAuthToken" title="Copy Auth Token only (local_...)" ${!endpointUrl ? "disabled" : ""}>
               Copy Auth Token
@@ -1781,7 +1806,7 @@ ${CONNECTOR_PANEL_CSS}
               Starter Prompt
             </button>
           </div>
-          <p class="helper-text" style="margin: 8px 0 0 0;"><strong>ChatGPT &amp; Claude:</strong> must use <strong>Copy URL + Token</strong>; if prompted again for a token, paste <strong>Copy Auth Token</strong>.</p>
+          <p class="helper-text" style="margin: 8px 0 0 0;"><strong>ChatGPT:</strong> use <strong>Copy Endpoint</strong> with Authentication <strong>OAuth</strong>, then paste <strong>Copy Auth Token</strong> on the sign-in page. <strong>Claude:</strong> use <strong>Copy URL + Token</strong>.</p>
         </div>
 
         <div class="endpoint-card">
@@ -1791,7 +1816,8 @@ ${CONNECTOR_PANEL_CSS}
           </button>
           <select id="clientSelect" class="client-select" aria-label="Select AI client">
             <option value="gemini-web">Auth Token</option>
-            <option value="claude-web">Claude / ChatGPT / Grok (Web)</option>
+            <option value="chatgpt-web">ChatGPT (Web)</option>
+            <option value="claude-web">Claude / Grok (Web)</option>
             <option value="gemini-cli">Gemini</option>
             <option value="claude-code">Claude Code (.mcp.json)</option>
             <option value="cursor">Cursor (.cursor/mcp.json)</option>
@@ -1805,9 +1831,14 @@ ${CONNECTOR_PANEL_CSS}
             <p class="helper-text" style="margin:0;">Requires <strong>Public</strong> mode. In Gemini: <em>Connectors → + Custom</em> → paste <strong>Copy Endpoint</strong>, leave Client ID &amp; Secret empty → <strong>Next</strong> → paste <strong>Auth Token</strong>.</p>
           </div>
 
+          <div class="client-pane" data-client-pane="chatgpt-web">
+            <button class="primary" style="width:100%;margin-bottom:8px;" data-action="copyAuthToken" ${!endpointUrl ? "disabled" : ""}>Copy Auth Token</button>
+            <p class="helper-text" style="margin:0;">Requires <strong>Public</strong> mode. In ChatGPT: paste <strong>Copy Endpoint</strong> (no token in it), set Authentication to <strong>OAuth</strong>, leave Client ID &amp; Secret and the icon empty → create → paste <strong>Auth Token</strong> on the sign-in page.</p>
+          </div>
+
           <div class="client-pane" data-client-pane="claude-web">
             <button class="primary" style="width:100%;margin-bottom:8px;" data-action="copyAuthenticatedEndpoint" ${!endpointUrl ? "disabled" : ""}>Copy URL + Token (Required)</button>
-            <p class="helper-text" style="margin:0;">Requires <strong>Public</strong> mode. ChatGPT &amp; Claude must use <strong>Copy URL + Token</strong> (with <code>?access_token=local_…</code>). If ChatGPT asks for the token again, paste <strong>Copy Auth Token</strong>.</p>
+            <p class="helper-text" style="margin:0;">Requires <strong>Public</strong> mode. Use <strong>Copy URL + Token</strong> (with <code>?access_token=local_…</code>).</p>
           </div>
 
           <div class="client-pane" data-client-pane="gemini-cli">

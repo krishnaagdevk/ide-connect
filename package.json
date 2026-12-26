@@ -84,6 +84,10 @@
         "title": "IDEConnect: Open"
       },
       {
+        "command": "ideconnect.addSkill",
+        "title": "IDEConnect: Add Skill"
+      },
+      {
         "command": "ideconnect.openInEditor",
         "title": "IDEConnect: Open in Editor Tab"
       },
@@ -538,6 +542,12 @@
           "description": "Preferred public HTTPS tunnel provider. The other provider is used automatically if this one fails (ngrok needs an authtoken; Cloudflare quick tunnel needs cloudflared).",
           "scope": "machine"
         },
+        "ideconnect.video.ffmpegPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to FFmpeg (the program or its folder), used by the video tools. Leave empty to use ffmpeg from PATH.",
+          "scope": "machine"
+        },
         "ideconnect.cloudflared.path": {
           "type": "string",
           "default": "",
@@ -726,7 +736,7 @@
             "lite"
           ],
           "default": "core",
-          "description": "MCP tool surface profile exposed to AI clients ('lite' ~13 tools for lowest token usage, 'core' ~34 tools, 'full' all tools). When unset, Gemini, Grok and Kimi clients get 'lite' and other clients get 'core'."
+          "description": "MCP tool surface profile exposed to AI clients ('lite' about 24 tools for lowest token usage, 'core' about 42, 'full' all). When unset, Gemini, Grok and Kimi clients get 'lite' and other clients get 'core'."
         },
         "ideconnect.mcp.sessionMode": {
           "type": "string",
@@ -772,6 +782,22 @@
           "type": "boolean",
           "default": true,
           "description": "Record user save revisions for files that have AI edit history."
+        },
+        "ideconnect.mcpServers": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "Other MCP servers your chats and the built-in agent may use, in the usual `mcpServers` format. Example: `{\"docs\": {\"command\": \"npx\", \"args\": [\"-y\", \"some-mcp-server\"]}, \"remote\": {\"url\": \"https://example.com/mcp\"}}`. Every tool call asks for your approval unless Turbo Mode is on.",
+          "scope": "machine",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "command": { "type": "string" },
+              "args": { "type": "array", "items": { "type": "string" } },
+              "env": { "type": "object", "additionalProperties": { "type": "string" } },
+              "url": { "type": "string" },
+              "headers": { "type": "object", "additionalProperties": { "type": "string" } }
+            }
+          }
         },
         "ideconnect.agent.provider": {
           "type": "string",

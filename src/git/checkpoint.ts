@@ -8,6 +8,8 @@ import { isSensitivePath } from "../security/sensitivePathDetector.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_CHECKPOINT_REFS = 30;
+/** Untracked files above this (footage, archives) are left out: git would copy them in full. */
+const LARGE_FILE_BYTES = 10 * 1024 * 1024;
 
 export interface GitCheckpoint {
   id: string;
@@ -16,6 +18,7 @@ export interface GitCheckpoint {
   label: string;
   timestamp: number;
   excludedSensitive?: string[];
+  skippedLarge?: string[];
 }
 
 export interface RestorePreview {
@@ -89,6 +92,18 @@ async function listNonIgnoredFiles(cwd: string): Promise<string[]> {
     .filter(Boolean);
 }
 
+async function listLargeUntracked(cwd: string): Promise<string[]> {
+  const raw = await runGitRaw(cwd, ["ls-files", "-o", "--exclude-standard", "-z"]);
+  const large: string[] = [];
+  for (const rel of raw.split("\0").filter(Boolean)) {
+    const stat = await fs.stat(path.join(cwd, rel)).catch(() => undefined);
+    if (stat && stat.size > LARGE_FILE_BYTES) {
+      large.push(rel);
+    }
+  }
+  return large;
+}
+
 async function pruneOldCheckpoints(cwd: string): Promise<void> {
   const all = await listCheckpoints(cwd, 100);
   if (all.length <= MAX_CHECKPOINT_REFS) {
@@ -127,17 +142,23 @@ export async function createCheckpoint(cwd: string, label: string): Promise<GitC
 
     const allFiles = await listNonIgnoredFiles(cwd);
     const excludedSensitive: string[] = [];
-    const included: string[] = [];
     for (const rel of allFiles) {
       if (isSensitivePath(rel)) {
         excludedSensitive.push(rel);
-      } else {
-        included.push(rel);
       }
     }
+    const skippedLarge = await listLargeUntracked(cwd);
 
-    // Add all workspace files into the temporary index, then remove any sensitive paths from it
-    await runGit(cwd, ["add", "-A"], env);
+    // Excluded up front, not removed afterwards: "git add" alone already copies content into .git.
+    const pathspecFile = path.join(tmpDir, "pathspec");
+    const excludes = [...excludedSensitive, ...skippedLarge].map((p) => `:(exclude,literal)${p}`);
+    await fs.writeFile(pathspecFile, [".", ...excludes].join("\0"));
+    await runGit(
+      cwd,
+      ["add", "-A", `--pathspec-from-file=${pathspecFile}`, "--pathspec-file-nul"],
+      env,
+    );
+    // Sensitive files that are already committed came in with HEAD
     if (excludedSensitive.length > 0) {
       for (let i = 0; i < excludedSensitive.length; i += 50) {
         const chunk = excludedSensitive.slice(i, i + 50);
@@ -162,6 +183,7 @@ export async function createCheckpoint(cwd: string, label: string): Promise<GitC
       label: cleanLabel,
       timestamp: ts,
       ...(excludedSensitive.length > 0 ? { excludedSensitive } : {}),
+      ...(skippedLarge.length > 0 ? { skippedLarge } : {}),
     };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
@@ -224,9 +246,11 @@ export async function previewRestoreCheckpoint(cwd: string, id: string): Promise
   const currentFiles = await listNonIgnoredFiles(cwd);
   const currentSet = new Set(currentFiles);
 
+  // Large files are in no checkpoint, so removing one could not be undone
+  const keep = new Set(await listLargeUntracked(cwd));
   const removed: string[] = [];
   for (const f of currentFiles) {
-    if (!targetFiles.has(f) && !isSensitivePath(f)) {
+    if (!targetFiles.has(f) && !isSensitivePath(f) && !keep.has(f)) {
       removed.push(f);
     }
   }

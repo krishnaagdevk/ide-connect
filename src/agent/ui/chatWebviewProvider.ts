@@ -3,7 +3,6 @@ import * as vscode from "vscode";
 import type { AppServices } from "../../core/appServices.js";
 import type { Logger } from "../../logger.js";
 import type { McpToolBridge } from "../toolBridge.js";
-import type { AgentProviderId } from "../createProvider.js";
 import {
   ACTIVE_CONVERSATION_ID_KEY,
   CONVERSATION_LIST_KEY,
@@ -17,7 +16,7 @@ import {
   type StoredConversation,
 } from "../conversationStore.js";
 import { globWorkspaceFiles } from "../../workspace/glob.js";
-import { DEFAULT_MODELS, MODEL_PRESETS, contextWindowFor, explicitSetting } from "../modelInfo.js";
+import { MODEL_PRESETS } from "../modelInfo.js";
 import { resolveAtMentions } from "./atMentions.js";
 import { ChatViewStateController } from "./chatViewController.js";
 import { renderMarkdown } from "./markdown.js";
@@ -374,29 +373,17 @@ export class AgentChatWebviewProvider implements vscode.WebviewViewProvider {
     let bridge: McpToolBridge | undefined;
     try {
       const cfg = vscode.workspace.getConfiguration("ideconnect");
-      const providerId = cfg.get<AgentProviderId>("agent.provider", "gemini");
-      const model = cfg.get<string>("agent.model", "");
-      const baseUrl = cfg.get<string>("agent.baseUrl", "");
-      const maxIterations = cfg.get<number>("agent.maxIterations", 40);
-      // A size you set wins; otherwise it follows the model (Kimi's default is much smaller).
-      const contextWindowTokens = contextWindowFor({
-        model: model || DEFAULT_MODELS[providerId],
-        baseUrl,
-        explicit: explicitSetting<number>(cfg, "agent.contextWindow"),
-      });
-      const maxOutputTokens = cfg.get<number>("agent.maxOutputTokens", 0) || undefined;
-      const tokenBudget = cfg.get<number>("agent.tokenBudget", 500_000);
       const toolProfile = cfg.get<"lite" | "core" | "full">("toolProfile", "core");
 
       const [
-        { AGENT_SECRET_KEYS, createAgentProvider },
+        { loadConfiguredAgent },
         { createCheckpoint },
         { PermissionManager },
         { McpToolBridge },
         { buildAgentSystemPrompt, loadProjectInstructions },
         { runAgent },
       ] = await Promise.all([
-        import("../createProvider.js"),
+        import("../configuredAgent.js"),
         import("../../git/checkpoint.js"),
         import("../../security/permissionManager.js"),
         import("../toolBridge.js"),
@@ -404,14 +391,7 @@ export class AgentChatWebviewProvider implements vscode.WebviewViewProvider {
         import("../agentLoop.js"),
       ]);
 
-      const apiKey = (await this.context.secrets.get(AGENT_SECRET_KEYS[providerId])) ?? "";
-      if (!apiKey && providerId !== "openai-compatible") {
-        this.controller.failRun(
-          `No API key set for ${providerId}. Run "IDEConnect: Set Agent API Key".`,
-        );
-        this.postState();
-        return;
-      }
+      const { provider, limits } = await loadConfiguredAgent(this.context.secrets);
 
       const mode = this.controller.state.planMode ? "plan" : "act";
       if (mode === "act") {
@@ -481,14 +461,6 @@ export class AgentChatWebviewProvider implements vscode.WebviewViewProvider {
         mode,
       });
 
-      const provider = createAgentProvider({
-        provider: providerId,
-        apiKey,
-        model: model || undefined,
-        baseUrl: baseUrl || undefined,
-        maxOutputTokens,
-      });
-
       const resolvedTask = this.services.security
         ? await resolveAtMentions(task, this.services.security)
         : task;
@@ -513,7 +485,7 @@ export class AgentChatWebviewProvider implements vscode.WebviewViewProvider {
           }
           return drained;
         },
-        limits: { maxIterations, contextWindowTokens, maxOutputTokens, tokenBudget },
+        limits,
         onEvent: (ev) => {
           this.controller.applyEvent(ev);
           this.postState();

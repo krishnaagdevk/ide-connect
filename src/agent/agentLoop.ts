@@ -79,6 +79,9 @@ export const PLAN_ALLOWED_TOOLS = new Set([
   "get_project_context",
   "get_workspace_info",
   "get_environment",
+  "use_skill",
+  "web_fetch",
+  "web_search",
   "agent_todos",
   "ask_user",
 ]);
@@ -101,6 +104,23 @@ const MUTATING_TOOLS = new Set([
   "format_file",
   "restore_file_version",
 ]);
+
+/** Waiting for a job means asking the same question again, so these never count as being stuck. */
+const POLLING_TOOLS = new Set([
+  "wait_for_process_output",
+  "read_process_output",
+  "wait_for_local_server",
+  "get_process_status",
+  "list_processes",
+]);
+
+/** True when the newest turns are one to three steps repeated three times in a row. */
+function isLooping(turns: string[]): boolean {
+  return [1, 2, 3].some((period) => {
+    const tail = turns.slice(-3 * period);
+    return tail.length === 3 * period && tail.every((sig, i) => sig === tail[i % period]);
+  });
+}
 
 const VERIFY_TOOLS = new Set(["run_checks", "run_tests"]);
 
@@ -197,8 +217,7 @@ async function runLoop(
     });
   }
   let consecutiveRepairs = 0;
-  let lastCallSig = "";
-  let repeatCount = 0;
+  const recentTurns: string[] = [];
   let stuckWarned = false;
   let verifyState: "verified" | "needs_verify" | "failed_verify" = "verified";
   let verifyNudges = 0;
@@ -329,14 +348,11 @@ async function runLoop(
     messages.push({ role: "assistant", content: turnText, toolCalls: turnCalls });
 
     // Check stuck detection
-    const sig = turnCalls.map((c) => `${c.name}:${JSON.stringify(c.arguments)}`).join("|");
-    if (sig === lastCallSig) {
-      repeatCount++;
-    } else {
-      lastCallSig = sig;
-      repeatCount = 1;
+    const polling = turnCalls.every((c) => POLLING_TOOLS.has(c.name));
+    if (!polling) {
+      recentTurns.push(turnCalls.map((c) => `${c.name}:${JSON.stringify(c.arguments)}`).join("|"));
     }
-    if (repeatCount >= 3) {
+    if (!polling && isLooping(recentTurns)) {
       if (stuckWarned) {
         options.onEvent?.({ type: "done", finalText, iterations: iteration, reason: "stuck" });
         return { finalText, iterations: iteration, totalUsage, reason: "stuck" };
@@ -348,7 +364,7 @@ async function runLoop(
           toolCallId: call.id,
           toolName: call.name,
           content:
-            "You are repeating yourself with identical tool arguments. Try a different approach or conclude.",
+            "You are repeating the same steps with identical arguments. Try a different approach or conclude.",
         });
       }
       continue;

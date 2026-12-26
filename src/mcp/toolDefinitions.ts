@@ -26,6 +26,58 @@ const READ_ONLY_CLOSED: McpToolAnnotations = {
 /** Canonical MCP tool list — keep in sync with registerMcpTools / registerExecutionTools / registerLspTools. */
 export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
+    name: "web_fetch",
+    title: "Read a web page",
+    category: "Agent",
+    description: "Read a public web page or text file as Markdown.",
+    annotations: {
+      title: "Read a web page",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "web_search",
+    title: "Search the web",
+    category: "Agent",
+    description: "Search the web through Exa. No key needed.",
+    annotations: {
+      title: "Search the web",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "use_mcp_server",
+    title: "Use another MCP server",
+    category: "Agent",
+    description: "List and call the tools of MCP servers you added in settings.",
+    annotations: {
+      title: "Use another MCP server",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "delegate_task",
+    title: "Give a task to a helper",
+    category: "Agent",
+    description: "Hand a task to a helper agent that works on its own and reports back.",
+    annotations: {
+      title: "Give a task to a helper",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
     name: "start_session",
     title: "Start session",
     category: "Context",
@@ -527,7 +579,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
     name: "restore_file_version",
     title: "Restore file version",
     category: "History",
-    description: "Restore a file to a previous AI history revision (requires user approval).",
+    description: "Restore a file to a previous AI history revision.",
     annotations: {
       title: "Restore file version",
       readOnlyHint: false,
@@ -631,12 +683,266 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
     name: "restore_checkpoint",
     title: "Restore git checkpoint",
     category: "Git",
-    description: "Restore working tree and index to a saved git checkpoint (requires approval).",
+    description: "Restore working tree and index to a saved git checkpoint.",
     annotations: {
       title: "Restore git checkpoint",
       readOnlyHint: false,
       destructiveHint: true,
       idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "use_skill",
+    title: "Use a skill",
+    category: "Context",
+    description:
+      "List and load skills (built-in, the user's own, the project's) and custom commands.",
+    annotations: { ...READ_ONLY_CLOSED, title: "Use a skill" },
+  },
+  {
+    name: "view_image",
+    title: "View image",
+    category: "Workspace",
+    description: "Show an image file to the chat (large images are reduced).",
+    annotations: { ...READ_ONLY_CLOSED, title: "View image" },
+  },
+  {
+    name: "video_open",
+    title: "Open video project",
+    category: "Video",
+    description: "Video editing guide, current edit, media files and renders.",
+    annotations: { ...READ_ONLY_CLOSED, title: "Open video project" },
+  },
+  {
+    name: "video_inspect",
+    title: "Inspect media",
+    category: "Video",
+    description: "Length, cut times, silences, loudness or frames of a media file.",
+    annotations: { ...READ_ONLY_CLOSED, title: "Inspect media" },
+  },
+  {
+    name: "video_transcribe",
+    title: "Transcribe speech",
+    category: "Video",
+    description: "Local speech recognition with word times for captions.",
+    annotations: {
+      title: "Transcribe speech",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "video_run",
+    title: "Run a video, picture or sound step",
+    category: "Video",
+    description:
+      "Runs the video, picture, voice-over and music tools below. Always offered; the others are explained by `video_open`.",
+    annotations: {
+      title: "Run a video, picture or sound step",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "video_render",
+    title: "Render video",
+    category: "Video",
+    description: "Render project.video.json to a new MP4 with FFmpeg.",
+    annotations: {
+      title: "Render video",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "video_validate",
+    title: "Check video project",
+    category: "Video",
+    description: "Check project.video.json without rendering.",
+    annotations: {
+      title: "Check video project",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "media_add",
+    title: "Add media file",
+    category: "Video",
+    description:
+      "Save an image, video or sound from a public URL, base64 data or chat-made pictures in Downloads.",
+    annotations: {
+      title: "Add media file",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "media_watch_downloads",
+    title: "Wait for downloaded pictures or clips",
+    category: "Video",
+    description:
+      "Wait for chat-made pictures or video clips in Downloads and copy them into media/.",
+    annotations: {
+      title: "Wait for downloaded pictures or clips",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "image_generate",
+    title: "Generate picture",
+    category: "Video",
+    description: "Generate a picture into media/ with a free service, without a key.",
+    annotations: {
+      title: "Generate picture",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "media_search",
+    title: "Find free media",
+    category: "Video",
+    description: "Search Openverse for free sound effects, music and images.",
+    annotations: {
+      title: "Find free media",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "media_transform",
+    title: "Crop, split or resize",
+    category: "Video",
+    description: "Save a cropped, split or resized copy of an image or video.",
+    annotations: {
+      title: "Crop, split or resize",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "tts_generate",
+    title: "Generate voice-over",
+    category: "Video",
+    description: "Text to speech with word times for captions.",
+    annotations: {
+      title: "Generate voice-over",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "motion_render",
+    title: "Record HTML animation",
+    category: "Video",
+    description: "Record an animated HTML page as a video clip, optionally transparent.",
+    annotations: {
+      title: "Record HTML animation",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "remotion_render",
+    title: "Render with Remotion",
+    category: "Video",
+    description: "List, preview or render the compositions of a Remotion (React) project.",
+    annotations: {
+      title: "Render with Remotion",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "video_storyboard",
+    title: "Storyboard a video",
+    category: "Video",
+    description: "Speak and time a list of scenes, and write an animatic edit.",
+    annotations: {
+      title: "Storyboard a video",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: "video_rough_cut",
+    title: "Rough cut speech",
+    category: "Video",
+    description: "Cut pauses, fillers and retakes from talking footage into an edit.",
+    annotations: {
+      title: "Rough cut speech",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "sound_generate",
+    title: "Compose music and effects",
+    category: "Video",
+    description: "Compose original music and sound effects into media/.",
+    annotations: {
+      title: "Compose music and effects",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "motion_still",
+    title: "Preview HTML animation",
+    category: "Video",
+    description: "Pictures of an animated page at chosen seconds.",
+    annotations: {
+      title: "Preview HTML animation",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "video_skill",
+    title: "Run ffmpeg-skill",
+    category: "Video",
+    description:
+      "One finishing step from ffmpeg-skill: stabilise, denoise, colour, sync, platform export, checks.",
+    annotations: {
+      title: "Run ffmpeg-skill",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
       openWorldHint: false,
     },
   },
@@ -673,6 +979,28 @@ const LITE_PROFILE_TOOLS = new Set([
   "restore_checkpoint",
   "wait_for_process_output",
   "update_project_context",
+  "use_skill",
+  "view_image",
+  "video_open",
+  "video_run",
+  "video_inspect",
+  "video_transcribe",
+  "video_render",
+  "video_validate",
+  "media_add",
+  "media_watch_downloads",
+  "image_generate",
+  "media_search",
+  "media_transform",
+  "tts_generate",
+  "motion_render",
+  "remotion_render",
+  "video_storyboard",
+  "video_rough_cut",
+  "sound_generate",
+  "motion_still",
+  "video_skill",
+  "write_file",
 ]);
 
 const CORE_PROFILE_TOOLS = new Set([
@@ -692,11 +1020,30 @@ const CORE_PROFILE_TOOLS = new Set([
   "add_project_decision",
   "get_workspace_info",
   "list_checkpoints",
+  "web_fetch",
+  "web_search",
+  "use_mcp_server",
+  "delegate_task",
 ]);
 
 export function getLiteProfileToolNames(): string[] {
   return [...LITE_PROFILE_TOOLS];
 }
+
+const VIDEO_LISTED = ["video_open", "video_inspect", "video_run"];
+
+/**
+ * Video tools a chat reaches through video_run. They are half of all tools, and every chat pays
+ * for the list, so only the three above are in it. video_open explains the others.
+ */
+export const VIDEO_STEPS: ReadonlySet<string> = new Set(
+  MCP_TOOL_DEFINITIONS.filter((t) => t.category === "Video" && !VIDEO_LISTED.includes(t.name)).map(
+    (t) => t.name,
+  ),
+);
+
+export const VIDEO_RUN_HINT =
+  'call video_run with tool = the name and args = its arguments as JSON, e.g. {"tool": "video_render", "args": "{\\"dir\\": \\"promo\\"}"}.';
 
 export function isToolInProfile(toolName: string, profile: ToolProfile): boolean {
   if (profile === "full") {

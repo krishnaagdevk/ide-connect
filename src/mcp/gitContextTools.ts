@@ -1,25 +1,31 @@
 // Git and project-context tools, moved out of tools.ts (no behaviour change).
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { IDEConnectError } from "../core/errors.js";
 import {
   buildBudgetInfo,
   clampMaxChars,
   DEFAULT_DIFF_MAX_CHARS,
   sliceGitDiffByFiles,
 } from "../core/budget.js";
-import { isSensitivePath, normalizeRelativePath } from "../security/sensitivePathDetector.js";
+import { normalizeRelativePath } from "../security/sensitivePathDetector.js";
 import { getToolAnnotations } from "./toolDefinitions.js";
 import { formatUnverifiedReminder } from "./unverifiedEdits.js";
 import { gitProviderForRoot } from "../git/gitContextProvider.js";
-import { gitForRoot, ok, okJson, runTool, type ToolHandlersContext } from "./tools.js";
+import {
+  authorizeRead,
+  gitForRoot,
+  ok,
+  okJson,
+  runTool,
+  type ToolHandlersContext,
+} from "./tools.js";
 
 export function registerGitTools(server: McpServer, ctx: ToolHandlersContext): void {
   server.registerTool(
     "git_status",
     {
       annotations: getToolAnnotations("git_status"),
-      description: "Read-only git status for a workspace root (defaults to primary).",
+      description: "See the git branch and which files of the user's project changed.",
       inputSchema: {
         root: z
           .string()
@@ -51,7 +57,8 @@ export function registerGitTools(server: McpServer, ctx: ToolHandlersContext): v
     "git_diff",
     {
       annotations: getToolAnnotations("git_diff"),
-      description: "Read-only bounded git diff. Sensitive paths require read approval.",
+      description:
+        "See what changed in the user's code since the last commit. Use this to review changes.",
       inputSchema: {
         path: z.string().optional().describe("Optional workspace-relative path scope"),
         root: z
@@ -69,17 +76,9 @@ export function registerGitTools(server: McpServer, ctx: ToolHandlersContext): v
     },
     async ({ path: scope, root, max_chars, offset }) => {
       return runTool(ctx, "git_diff", scope, async () => {
-        let includeSensitive = false;
-        if (scope && isSensitivePath(normalizeRelativePath(scope))) {
-          const decision = await ctx.permissions.requestReadPermission(
-            normalizeRelativePath(scope),
-            "git_diff",
-          );
-          if (decision === "deny") {
-            throw new IDEConnectError("USER_PERMISSION_DENIED", "Diff denied by the user.");
-          }
-          includeSensitive = true;
-        }
+        const includeSensitive = scope
+          ? await authorizeRead(ctx, normalizeRelativePath(scope), "git_diff")
+          : false;
         const text = await gitForRoot(ctx, root).diff(scope, includeSensitive);
         const limitChars = clampMaxChars(max_chars, DEFAULT_DIFF_MAX_CHARS);
         const sliced = sliceGitDiffByFiles(text, offset ?? 0, limitChars);
@@ -131,16 +130,7 @@ export function registerGitTools(server: McpServer, ctx: ToolHandlersContext): v
     async ({ path: filePath, start_line, end_line }) => {
       return runTool(ctx, "git_blame", filePath, async () => {
         const resolved = await ctx.services.security.validateRead(filePath);
-        const classification = ctx.services.security.classify(resolved.displayPath);
-        if (classification.requiresReadPrompt) {
-          const decision = await ctx.permissions.requestReadPermission(
-            resolved.displayPath,
-            "git_blame",
-          );
-          if (decision === "deny") {
-            throw new IDEConnectError("USER_PERMISSION_DENIED", "Blame denied by the user.");
-          }
-        }
+        await authorizeRead(ctx, resolved.displayPath, "git_blame");
         const git = gitProviderForRoot(resolved.fs.root);
         return ok(await git.blame(resolved.relativePath, start_line, end_line));
       });
@@ -153,7 +143,7 @@ export function registerContextTools(server: McpServer, ctx: ToolHandlersContext
     "get_project_context",
     {
       annotations: getToolAnnotations("get_project_context"),
-      description: "Get project context.",
+      description: "Get the saved goal, tasks, decisions and notes of this project.",
       inputSchema: {
         query: z.string().optional(),
         tags: z.array(z.string()).optional(),
@@ -173,7 +163,7 @@ export function registerContextTools(server: McpServer, ctx: ToolHandlersContext
     {
       annotations: getToolAnnotations("update_project_context"),
       description:
-        "Update project context: currentObjective = goal, activeTask = current step, todos, todos_done = finished items (exact text).",
+        "Save the plan and progress that the user and the next chat see: currentObjective = goal, activeTask = current step, todos, todos_done = finished items (exact text).",
       inputSchema: {
         expected_revision: z.number().int().optional(),
         projectSummary: z.string().optional(),
@@ -264,7 +254,7 @@ export function registerContextTools(server: McpServer, ctx: ToolHandlersContext
     "add_project_decision",
     {
       annotations: getToolAnnotations("add_project_decision"),
-      description: "Record project decision.",
+      description: "Save a decision about the project, so later chats follow it.",
       inputSchema: {
         title: z.string().min(1),
         reason: z.string().optional(),

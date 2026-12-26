@@ -31,6 +31,13 @@ describe("MCP_TOOL_DEFINITIONS", () => {
       "src/mcp/executionTools.ts",
       "src/mcp/lspTools.ts",
       "src/mcp/gitContextTools.ts",
+      "src/mcp/skillTools.ts",
+      "src/mcp/videoTools.ts",
+      "src/mcp/mediaTools.ts",
+      "src/mcp/studioTools.ts",
+      "src/mcp/ffmpegSkill.ts",
+      "src/mcp/remotionTool.ts",
+      "src/mcp/agentTools.ts",
     ];
     const registered = new Set<string>();
     const registerPattern = /server\.registerTool\(\s*"([a-z0-9_]+)"\s*,\s*\{([\s\S]*?)\}/g;

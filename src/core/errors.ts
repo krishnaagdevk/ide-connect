@@ -151,7 +151,6 @@ export function toolErrorFromIDEConnect(err: IDEConnectError) {
       { type: "text" as const, text },
       { type: "text" as const, text: JSON.stringify(envelope) },
     ],
-    structuredContent: envelope,
     isError: true as const,
   };
 }

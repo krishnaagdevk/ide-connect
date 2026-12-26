@@ -22,6 +22,38 @@ describe("MCP server safety smoke tests", () => {
     assert.ok(tools.some((t) => t.name === "read_file"));
   });
 
+  it("asks chats to group changing calls only while Turbo is on", async () => {
+    const instructions = async (autonomy: string) => {
+      harness = await McpTestHarness.create({ config: { autonomy } });
+      const res = await fetch(`http://127.0.0.1:${harness.port}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: `Bearer ${harness.token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "test", version: "1" },
+          },
+        }),
+      });
+      const text = await res.text();
+      await harness.dispose();
+      harness = undefined;
+      return text;
+    };
+    assert.match(await instructions("unrestricted"), /Turbo Mode is on/);
+    const normal = await instructions("workspace-auto");
+    assert.match(normal, /IDEConnect connects this chat/);
+    assert.doesNotMatch(normal, /Turbo Mode is on/);
+  });
+
   it("reads a normal file without prompting", async () => {
     harness = await McpTestHarness.create();
     fs.writeFileSync(path.join(harness.workspaceDir, "hello.txt"), "world\n", "utf8");
@@ -215,7 +247,7 @@ describe("MCP server safety smoke tests", () => {
     assert.equal(await status(), 200);
   });
 
-  it("serves 18 tools under 17,000 bytes on /mcp/lite with checkpoints and lsp_document_symbols", async () => {
+  it("serves 24 tools under 18,000 bytes on /mcp/lite", async () => {
     harness = await McpTestHarness.create({ toolProfile: "core" });
     const res = await fetch(`http://127.0.0.1:${harness.port}/mcp/lite`, {
       method: "POST",
@@ -230,19 +262,20 @@ describe("MCP server safety smoke tests", () => {
     const raw = await res.text();
     const payload = JSON.parse(raw) as { result: { tools: Array<{ name: string }> } };
     const names = payload.result.tools.map((t) => t.name);
-    assert.equal(names.length, 18);
+    assert.equal(names.length, 24);
+    assert.ok(names.includes("video_open"));
     assert.ok(names.includes("get_repo_map"));
     assert.ok(names.includes("lsp_document_symbols"));
     assert.ok(names.includes("apply_and_verify"));
     assert.ok(names.includes("create_checkpoint"));
     assert.ok(names.includes("restore_checkpoint"));
     assert.ok(
-      Buffer.byteLength(raw, "utf8") < 17_000,
+      Buffer.byteLength(raw, "utf8") < 18_000,
       `lite tools/list was ${Buffer.byteLength(raw, "utf8")} bytes`,
     );
   });
 
-  it("serves core tools/list under 24,000 bytes", async () => {
+  it("serves core tools/list under 28,000 bytes", async () => {
     harness = await McpTestHarness.create({ toolProfile: "core" });
     const res = await fetch(`http://127.0.0.1:${harness.port}/mcp/core`, {
       method: "POST",
@@ -256,7 +289,7 @@ describe("MCP server safety smoke tests", () => {
     assert.equal(res.status, 200);
     const raw = await res.text();
     const bytes = Buffer.byteLength(raw, "utf8");
-    assert.ok(bytes < 24_000, `core tools/list was ${bytes} bytes`);
+    assert.ok(bytes < 28_000, `core tools/list was ${bytes} bytes`);
   });
 
   it("replays identical insert_lines once and re-applies after undo_edit", async () => {
@@ -513,7 +546,7 @@ describe("Token scope and identity through the Hub", () => {
     const tok = await auth.createNamedToken("Lite", { scope: "full" });
     await auth.updateNamedToken(tok.id, { profile: "lite" });
     const hub = await post(tok.token, "tools/list", {}, viaHub);
-    assert.equal(hub.payload.result.tools.length, 18);
+    assert.equal(hub.payload.result.tools.length, 24);
   });
 
   // Covers the identity cache (token id + User-Agent) and the token-name fallback. Two tokens

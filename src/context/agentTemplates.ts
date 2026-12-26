@@ -7,16 +7,20 @@ export interface AgentTemplate {
   instructions: string;
 }
 
+// ChatGPT takes 1,500 characters at most.
 const CORE_LOOP = [
-  "Work with IDEConnect in this strict loop:",
-  "1. Call `start_session` first to load project context, git state, checks, and rules.",
-  "2. State a short plan before editing and save it with `update_project_context` (currentObjective, activeTask, todos); send todos_done as items finish.",
-  "3. Call `create_checkpoint` before multi-file edits.",
-  "4. Batch reads (`read_files`); always read before editing. Prefer small diffs with `edit_file` or `apply_patch`.",
-  "5. Run `run_checks` after edits. Fix failures (at most 3 attempts, then stop and ask).",
-  "6. If `run_checks` or `run_command` returns a `job_id`, poll with `wait_for_process_output` instead of rerunning.",
-  "7. Never retry a denied approval prompt; explain what you wanted to change and ask how to proceed.",
-  "8. Before finishing or running out of quota, call `update_project_context` with what is done and what is next.",
+  "The IDEConnect connector gives you my computer: project files, code, terminal, git and video editing.",
+  "Use it on your own in every message about my code, project, files or videos, even if I do not name it. If you do not see its tools, search your tools for IDEConnect. Never say you cannot reach my files, run code or edit video before you tried a call. Make changes yourself instead of giving me code to paste.",
+  "Video, captions, voice-over, music, pictures: call `video_open` first.",
+  "Code:",
+  "1. Call `start_session` first.",
+  "2. Save a short plan with `update_project_context` (currentObjective, activeTask, todos); send todos_done as items finish.",
+  "3. `create_checkpoint` before multi-file edits.",
+  "4. Read before editing, in batches (`read_files`). Small diffs with `edit_file` or `apply_patch`.",
+  "5. `run_checks` after edits. Fix failures (at most 3 attempts, then ask).",
+  "6. If you get a `job_id`, poll with `wait_for_process_output` instead of rerunning.",
+  "7. Never retry a denied approval; explain and ask how to proceed.",
+  "8. Before finishing or running out of quota, save what is done and what is next with `update_project_context`.",
   "9. Report only verified changes and note anything unverified.",
 ].join("\n");
 

@@ -9,7 +9,7 @@ import { withDeadline } from "../core/deadline.js";
 import { contentSha256 } from "../filesystem/contentHash.js";
 import { isSensitivePath } from "../security/sensitivePathDetector.js";
 import { globWorkspaceFiles } from "../workspace/glob.js";
-import { runTool, type ToolHandlersContext } from "./tools.js";
+import { authorizeRead, runTool, type ToolHandlersContext } from "./tools.js";
 import { getToolAnnotations } from "./toolDefinitions.js";
 import * as fs from "node:fs/promises";
 import { selectSymbolForReplacement } from "./symbolSelector.js";
@@ -95,13 +95,7 @@ async function resolveUriForWorkspacePath(
   filePath: string,
 ): Promise<{ uri: vscode.Uri; displayPath: string }> {
   const resolved = await ctx.services.security.validateRead(filePath);
-  const classification = ctx.services.security.classify(resolved.displayPath);
-  if (classification.requiresReadPrompt) {
-    const decision = await ctx.permissions.requestReadPermission(resolved.displayPath);
-    if (decision === "deny") {
-      throw new IDEConnectError("USER_PERMISSION_DENIED", "Access denied by the user.");
-    }
-  }
+  await authorizeRead(ctx, resolved.displayPath, "lsp");
   return {
     uri: vscode.Uri.file(resolved.fs.absolutePathForRelative(resolved.relativePath)),
     displayPath: resolved.displayPath,
@@ -114,7 +108,7 @@ export function registerLspTools(server: McpServer, ctx: ToolHandlersContext): v
     {
       annotations: getToolAnnotations("lsp_document_symbols"),
       description:
-        "List functions, classes, methods, and symbols with line numbers in a workspace file via VS Code's language server.",
+        "List the functions, classes and symbols of one file with their line numbers, to read only the part you need.",
       inputSchema: {
         path: z.string().describe("Workspace-relative file path"),
       },
@@ -570,7 +564,8 @@ export function registerLspTools(server: McpServer, ctx: ToolHandlersContext): v
     "get_repo_map",
     {
       annotations: getToolAnnotations("get_repo_map"),
-      description: "Compact workspace symbol map.",
+      description:
+        "Get an overview of the user's project: its files with their main functions and classes. Use this first in a project you do not know.",
       inputSchema: {
         pattern: z.string().optional(),
         max_files: z.number().int().positive().max(100).optional(),

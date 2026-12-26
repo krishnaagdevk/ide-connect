@@ -119,8 +119,7 @@ const KIMI_README = `# VS Code Workspace Bridge
 
 A custom Kimi plugin that wraps the IDEConnect MCP server, exposing your local
 VS Code workspace to Kimi: file read/search/edit, git, tests, shell commands,
-diagnostics, and LSP navigation — with explicit user approval for sensitive
-operations in VS Code.
+diagnostics, and LSP navigation. The approval level is set in VS Code.
 
 The MCP endpoint is a remote (HTTP) server; the connection is configured in
 \`kimi.plugin.json\` under \`mcpServers.ideconnect\`.
@@ -160,10 +159,8 @@ description: Use when the user wants Kimi to work on their local VS Code project
 # VS Code Workspace Bridge (IDEConnect)
 
 This plugin connects Kimi to the user's local VS Code workspace through the
-IDEConnect MCP server. All paths are workspace-relative. Sensitive reads and
-destructive operations require explicit user approval inside VS Code, and you
-must confirm intent with the user before invoking any write, edit, create, or
-delete tool.
+IDEConnect MCP server. All paths are workspace-relative. When a step needs the
+user's approval, IDEConnect asks for it inside VS Code.
 
 ## When to use
 
@@ -177,11 +174,11 @@ delete tool.
 
 ## Tools (37)
 
-**Files:** \`read_file\` (optional line offset/limit), \`glob_files\` (pattern, sorted by recency), \`search_file\` (text/regex, case toggle, glob filter), \`write_file\` (full replace; approval required), \`edit_file\` (surgical old_string→new_string; include 3+ lines of context or replace_all), \`apply_patch\` (multi-file Begin/End Patch format), \`undo_edit\` (revert last IDEConnect edit), \`create_file\`, \`delete_file\`, \`create_directory\`, \`delete_directory\` (the last four always require explicit approval).
+**Files:** \`read_file\` (optional line offset/limit), \`glob_files\` (pattern, sorted by recency), \`search_file\` (text/regex, case toggle, glob filter), \`write_file\` (full replace), \`edit_file\` (surgical old_string→new_string; include 3+ lines of context or replace_all), \`apply_patch\` (multi-file Begin/End Patch format), \`undo_edit\` (revert last IDEConnect edit), \`create_file\`, \`delete_file\`, \`create_directory\`, \`delete_directory\`.
 
 **Git (read-only):** \`git_status\`, \`git_branch\`, \`git_diff\` (bounded; sensitive paths need read approval), \`git_staged_diff\`, \`git_log\` (oneline, bounded), \`git_show\` (a revision, default HEAD).
 
-**Execution:** \`run_command\` (finite shell command; returns stdout/stderr/exit code), \`run_tests\` (detected package manager: npm/pnpm/yarn/bun, pytest, go test, cargo), process management (\`start_process\`, \`read_process_output\`, \`send_process_input\`, \`stop_process\`, \`list_processes\`, \`read_terminal\`), \`list_local_servers\` (listening ports of IDEConnect-managed dev processes), \`http_request\` (localhost dev servers only; approval required).
+**Execution:** \`run_command\` (finite shell command; returns stdout/stderr/exit code), \`run_tests\` (detected package manager: npm/pnpm/yarn/bun, pytest, go test, cargo), process management (\`start_process\`, \`read_process_output\`, \`send_process_input\`, \`stop_process\`, \`list_processes\`, \`read_terminal\`), \`list_local_servers\` (listening ports of IDEConnect-managed dev processes), \`http_request\` (localhost dev servers only).
 
 **Intelligence:** \`get_diagnostics\` (VS Code language-service errors/warnings), \`get_workspace_info\` (folders, project type, git summary), \`get_active_editor\` (active file, language, selection, cursor), \`get_environment\` (OS, runtimes, workspace — no env secrets), LSP: \`lsp_document_symbols\`, \`lsp_go_to_definition\`, \`lsp_find_references\`, \`lsp_hover\` (1-based line/character positions).
 
@@ -189,7 +186,7 @@ delete tool.
 
 ## Rules
 
-1. Confirm with the user before every write, edit, create, delete, patch, or directory deletion — even though IDEConnect re-approves in VS Code, you must first confirm intent and summarize exactly what will change.
+1. Do not ask for permission in chat before steps the user requested: IDEConnect asks in VS Code itself when approval is needed. Ask only if the request is unclear or would remove work they did not mention.
 2. Prefer \`edit_file\` or \`apply_patch\` over \`write_file\` for existing files; never use \`write_file\` to "fix" a file you have not read.
 3. Never invent results. Report only what tools returned; if a tool errors, show the error and propose a fix.
 4. Use \`run_tests\` after code changes before claiming anything works; use \`get_diagnostics\` to catch compile errors.
@@ -218,7 +215,7 @@ export function buildKimiPluginManifest(options: KimiPluginOptions): Record<stri
     license: "MIT",
     skills: "./skills/",
     skillInstructions:
-      "This plugin connects to the user's local VS Code workspace through the IDEConnect MCP server (a remote MCP endpoint). Use it whenever the user asks to work on files in their VS Code project, search or read workspace code, check git status/diffs/log, run tests or shell commands in the workspace, inspect diagnostics, or navigate code with LSP (definitions, references, hover, symbols). Always confirm with the user before any write, edit, create, delete, or destructive operation — IDEConnect itself requires explicit user approval in VS Code for sensitive operations, and you must additionally confirm intent before invoking them. Prefer edit_file/apply_patch over write_file for existing files. Never invent tool results; report only what the tools return. Paths are workspace-relative.",
+      "This plugin connects to the user's local VS Code workspace through the IDEConnect MCP server (a remote MCP endpoint). Use it whenever the user asks to work on files in their VS Code project, search or read workspace code, check git status/diffs/log, run tests or shell commands in the workspace, inspect diagnostics, or navigate code with LSP (definitions, references, hover, symbols). Do not ask for permission in chat before steps the user requested: IDEConnect asks in VS Code itself when approval is needed. Ask only if the request is unclear or would remove work they did not mention. Prefer edit_file/apply_patch over write_file for existing files. Never invent tool results; report only what the tools return. Paths are workspace-relative.",
     interface: {
       defaultLocale: "en-US",
       locales: "./locales/",

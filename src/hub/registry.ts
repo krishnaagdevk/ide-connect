@@ -12,6 +12,8 @@ export interface HubProcessInfo {
   staticDomain?: string;
   configHash?: string;
   tunnelState?: "connected" | "reconnecting" | "error" | "stopped";
+  /** Why the tunnel is not connected. */
+  tunnelDetail?: string;
   startedAt: string;
 }
 

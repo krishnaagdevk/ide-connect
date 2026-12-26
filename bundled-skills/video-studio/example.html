@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<!-- A complete video page: "Why does an apple fall?", 9:16 and 16:9. Copy the way of working, not the look.
+     The line of each scene is in the comment above it; video_storyboard spoke it and wrote storyboard.js. -->
+<meta charset="utf-8">
+<body>
+<script type="module">
+import board from "./storyboard.js";
+import {
+  play, Backdrop, Person, Title, Text, EndCard, Words, Apple, LeafTree, Globe, Orbit, Arrow, Signs, Book, Walker, put, pop, lerp, ease, theme,
+} from "/studio/index.js";
+
+// One constant per character keeps them the same in every scene
+const NEWTON = { skin: 1, hair: "long", hairColor: "grey", outfit: "coat", top: "#7A2E3A", id: "newton" };
+const RED = "#E0352B";
+const tall = board.h > board.w;
+const L = (a, b) => (tall ? a : b); // L(value for 9:16, value for 16:9)
+
+play(board, {
+  theme: { accent: "#D9483B", bright: "#FFD34D", ink: "#101B3B" },
+  scenes: {
+    // "An apple fell. And it changed science."  Hook: something happens in the first second.
+    hook: (t, s) => {
+      const hit = 0.75; // the apple lands on his head, bounces and rolls off
+      const y0 = L(480, 130), head = L(790, 480);
+      const x = L(560, 900) + (t > hit ? (t - hit) * 420 : 0);
+      const y = t < hit ? lerp(t, [0.15, hit], [y0, head], ease.in) : head - 520 * (t - hit) + 1500 * (t - hit) ** 2;
+      return Backdrop("nature", { t }) +
+        put(L(700, 1120), L(1360, 1000), LeafTree(t, { s: L(1.75, 1.45), fruit: RED })) +
+        Person({ ...NEWTON, x: L(540, 880), y: L(970, 650), s: L(1.35, 1.2), t, smile: t > hit ? -0.5 : 0.5, brow: t > hit ? 1 : 0, gy: t > hit ? -8 : 4, tilt: t > hit ? 7 * Math.exp(-3 * (t - hit)) * Math.cos(16 * t) : 0, talk: 0 }) +
+        put(x, y, Apple({ s: L(1.15, 1) }), { rot: t * 200 }) +
+        (t > hit && t < hit + 0.45 ? put(L(560, 900), head, Signs(t, "✦", { w: 420, h: 160, n: 5, at: hit }), { s: 0.8 }) : "") +
+        Title(t, "WHY?", { small: "An apple falls", at: s.at("changed"), y: L(300, 230), w: L(1080, 1100) });
+    },
+    // "Newton asked: why down? Why never sideways?"  The words draw the picture: each arrow comes on its word.
+    question: (t, s) => {
+      const down = s.at("down"), side = s.at("sideways");
+      const cx = L(760, 1330), cy = L(620, 420);
+      return Backdrop("nature", { t, colors: ["#F9A66C", "#FFE3B8"] }) +
+        Person({ ...NEWTON, x: L(360, 520), y: L(1000, 560), s: L(1.4, 1.2), t, talk: s.talk, smile: 0.2, brow: 0.6, gx: 7, gy: -4, arms: ["chest"] }) +
+        put(cx, cy, Apple({ s: 1.9 }), { s: pop(t, 0.1), rot: Math.sin(t * 3) * 8 }) +
+        Arrow(t, cx, cy + 130, cx, cy + 390, { at: down, color: RED, thick: 24 }) +
+        Arrow(t, cx + 120, cy, cx + 260, cy, { at: side, color: "#64748B", thick: 24 }) +
+        (t > side + 0.4 ? put(cx + 190, cy, Text("✕", { x: 0, y: 40, size: 120, color: RED }), { s: pop(t, side + 0.4, 0.6) }) : "");
+    },
+    // "The Earth pulls on everything."  A new size of shot: from a face to the whole planet.
+    pull: (t, s) => {
+      const cx = L(540, 960), cy = L(1080, 700), r = L(330, 300);
+      const things = [[-90, Apple({ s: 1.1 })], [-150, Text("🏠", { x: 0, y: 40, size: 110, shadow: false })], [-30, Text("🐘", { x: 0, y: 40, size: 110, shadow: false })], [160, Text("⚽", { x: 0, y: 40, size: 100, shadow: false })], [20, Text("🌧️", { x: 0, y: 40, size: 110, shadow: false })]];
+      return Backdrop("space", { t }) + put(cx, cy, Globe(t, { r }), { s: 0.9 + 0.1 * pop(t, 0) }) +
+        things.map(([deg, thing], i) => {
+          const a = (deg * Math.PI) / 180, at = 0.15 + i * 0.18;
+          const far = r + lerp((t - at) % 1.5, [0, 1.1, 1.5], [L(250, 200), 60, 60], ease.in);
+          return t < at ? "" : put(cx + Math.cos(a) * far, cy + Math.sin(a) * far, thing, { rot: deg + 90 });
+        }).join("") +
+        Title(t, "GRAVITY", { at: s.at("pulls"), y: L(330, 130) });
+    },
+    // "Even on the Moon. It keeps falling, but it always misses."  The surprise, shown and not only said.
+    moon: (t, s) => {
+      const cx = L(540, 960), cy = L(980, 560);
+      const moon = `<circle r="62" fill="#E5E7EB"/><circle cx="-18" cy="-14" r="13" fill="#C3C8D1"/><circle cx="20" cy="16" r="17" fill="#C3C8D1"/>`;
+      return Backdrop("space", { t, colors: ["#080B1F", "#2A1B5E"] }) +
+        put(cx, cy, Globe(t, { r: L(190, 170) }) + Orbit(t, moon, { rx: L(400, 620), ry: L(400, 250), period: 4.5, from: -2, tilt: L(0, -8) })) +
+        Words(t, "It falls. It misses.", { y: L(330, 170), size: L(104, 110), times: [s.at("keeps"), s.at("falling"), s.at("always"), s.at("misses")], hot: [3] });
+    },
+    // "He wrote it down as one law for the whole universe."  A person does something.
+    law: (t, s) =>
+      Backdrop("room", { t, colors: ["#3B2A4A", "#6B4A5E"] }) +
+      Person({ ...NEWTON, x: L(540, 520), y: L(740, 480), s: L(1.3, 1.15), t, talk: s.talk, smile: 0.8, gy: 7, tilt: 4, arms: ["hold"] }) +
+      put(L(540, 1330), L(1180, 620), Book(t, { at: 0.2, cover: "#7A2E3A" }), { s: L(1.5, 1.6) * (0.9 + 0.1 * pop(t, 0.05)), rot: Math.sin(t) * 1.5 }) +
+      Title(t, "ONE LAW", { small: "for everything", at: s.at("one"), y: L(360, 220) }),
+    // "So next time you drop something, say thanks to gravity."  Back to today and to the viewer.
+    today: (t, s) => {
+      const drop = s.at("drop");
+      const x = lerp(t, [0, s.d], [L(120, 300), L(820, 1250)]);
+      return Backdrop("city", { t }) + put(x, L(1330, 850), Walker(t, { s: L(2, 1.5), top: "#D9483B", skin: 4 })) +
+        put(lerp(drop, [0, s.d], [L(120, 300), L(820, 1250)]) + 90, L(1000, 620) + Math.min(L(310, 215), Math.max(0, t - drop) ** 2 * 1500), Text("📱", { x: 0, y: 0, size: 110, shadow: false }), { s: t > drop ? 1 : 0, rot: (t - drop) * 160 }) +
+        Title(t, "OOPS!", { at: drop + 0.45, y: L(420, 230) });
+    },
+    // No line: captions would repeat the card
+    end: (t) => EndCard(t, { logo: put(0, -60, Apple({ s: 2.6 }), { rot: Math.sin(t * 3) * 10 }), line: "Stay curious.", pill: "Follow for more science" }),
+  },
+});
+</script>

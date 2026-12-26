@@ -43,6 +43,7 @@ function makeFakeTools(
         { name: "read_file", description: "read", inputSchema: {}, readOnly: true },
         { name: "edit_file", description: "edit", inputSchema: {}, readOnly: false },
         { name: "run_checks", description: "checks", inputSchema: {}, readOnly: true },
+        { name: "wait_for_process_output", description: "w", inputSchema: {}, readOnly: true },
       ];
     },
     async callTool(name) {
@@ -115,6 +116,29 @@ describe("runAgent", () => {
       signal: new AbortController().signal,
     });
     assert.equal(res.reason, "stuck");
+  });
+
+  it("lets polling repeat, but stops a loop that alternates between the same calls", async () => {
+    const turn = (name: string, path: string) => [
+      { type: "tool_call" as const, call: { id: "1", name, arguments: { path } } },
+      { type: "done" as const, finishReason: "tool_calls" as const },
+    ];
+    const end = [{ type: "done" as const, finishReason: "stop" as const }];
+    const run = (turns: ConstructorParameters<typeof FakeLlmProvider>[0]) =>
+      runAgent({
+        provider: new FakeLlmProvider(turns),
+        tools: makeFakeTools({
+          wait_for_process_output: () => ({ text: "running", isError: false }),
+        }),
+        task: "x",
+        signal: new AbortController().signal,
+      });
+    const poll = Array.from({ length: 8 }, () => turn("wait_for_process_output", "job"));
+    assert.equal((await run([...poll, end])).reason, "stop");
+    const alternating = Array.from({ length: 12 }, (_, i) =>
+      turn("read_file", i % 2 ? "a.ts" : "b.ts"),
+    );
+    assert.equal((await run([...alternating, end])).reason, "stuck");
   });
 
   it("injects verification reminder after mutating tool without check", async () => {

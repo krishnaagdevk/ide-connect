@@ -11,8 +11,25 @@ export function estimateMessagesTokens(messages: LlmMessage[]): number {
   return Math.ceil(chars / 4);
 }
 
+/** The first line that says something: every result opens with a "[project: name]" line. */
+function firstLineOf(content: string): string {
+  const lines = content.replace(/^\[project: [^\n]*\]\r?\n/, "").split(/\r?\n/);
+  return (lines.find((l) => l.trim()) ?? "").slice(0, 160);
+}
+
+/** Old calls stay readable, but not the whole files that were written with them. */
+function shortenArguments(args: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(
+    JSON.stringify(args, (_key, value: unknown) =>
+      typeof value === "string" && value.length > 300
+        ? `${value.slice(0, 200)}… [${value.length} characters]`
+        : value,
+    ),
+  ) as Record<string, unknown>;
+}
+
 /**
- * Compacts older tool results when estimated tokens exceed 70% of `contextWindowTokens`,
+ * Compacts older tool results and long call arguments when estimated tokens exceed 70% of `contextWindowTokens`,
  * keeping the last 4 turns verbatim and never dropping a tool call without its matching result.
  */
 export function compactMessages(
@@ -30,11 +47,17 @@ export function compactMessages(
   const recent = messages.slice(splitIdx);
 
   const compactedOlder = older.map((m) => {
+    if (m.toolCalls) {
+      return {
+        ...m,
+        toolCalls: m.toolCalls.map((c) => ({ ...c, arguments: shortenArguments(c.arguments) })),
+      };
+    }
     if (m.role !== "tool" || m.content.startsWith("[compacted ")) {
       return m;
     }
-    const firstLine = (m.content ?? "").split(/\r?\n/)[0]?.slice(0, 160) ?? "";
-    const status = firstLine.startsWith("[") ? "error" : "ok";
+    const firstLine = firstLineOf(m.content);
+    const status = /^\[[A-Z][A-Z_]+\] /.test(firstLine) ? "error" : "ok";
     return {
       ...m,
       content: `[compacted ${m.toolName ?? "tool"} (${status}): ${firstLine}]`,
@@ -115,8 +138,7 @@ function formatTurnsForSummary(turns: LlmMessage[]): string {
   const lines: string[] = [];
   for (const m of turns) {
     if (m.role === "tool") {
-      const firstLine = (m.content ?? "").split(/\r?\n/)[0]?.slice(0, 160) ?? "";
-      lines.push(`[tool ${m.toolName ?? "unknown"}]: ${firstLine}`);
+      lines.push(`[tool ${m.toolName ?? "unknown"}]: ${firstLineOf(m.content)}`);
     } else if (m.role === "assistant") {
       const calls = m.toolCalls?.length
         ? ` [tools: ${m.toolCalls.map((c) => c.name).join(", ")}]`

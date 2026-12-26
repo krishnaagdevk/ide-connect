@@ -61,7 +61,7 @@ export const WIZARD_CLIENTS: Record<WizardClientId, WizardClientSpec> = {
     supportsOAuth: true,
     steps: [
       "Open ChatGPT -> Settings -> Connectors -> Create custom connector.",
-      "Paste the IDEConnect /mcp/core address below.",
+      "Paste the IDEConnect /mcp/core address below, without a token, and set Authentication to OAuth.",
       "Finish OAuth sign-in and start a new chat.",
     ],
   },

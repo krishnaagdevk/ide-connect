@@ -524,7 +524,12 @@ export function applyPatchHunksDetailed(
     }
 
     matchLevels.push(matchedLevel);
-    lines = [...lines.slice(0, matchIdx), ...newSeq, ...lines.slice(matchIdx + oldSeq.length)];
+    // Context lines may have matched loosely: keep what the file has, not the patch's spelling.
+    let at = matchIdx;
+    const merged = hunk.lines.flatMap((l) =>
+      l.kind === "+" ? [l.text] : l.kind === "-" ? (at++, []) : [lines[at++]],
+    );
+    lines = [...lines.slice(0, matchIdx), ...merged, ...lines.slice(matchIdx + oldSeq.length)];
   }
 
   let joined = lines.join("\n");

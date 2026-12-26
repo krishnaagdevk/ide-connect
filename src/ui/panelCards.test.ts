@@ -4,6 +4,7 @@ import {
   formatAgo,
   renderFreeTierTip,
   renderConnectedClientsCard,
+  panelStatus,
   renderHealthCard,
   renderUrlChangedBadge,
   renderTaskCard,
@@ -167,4 +168,23 @@ test("live announcement covers goal, checklist, checks and pauses only", () => {
     "Goal: Add CSV export. Checklist: 1 of 2 done. Checks: Passed. Paused: Claude.",
   );
   assert.doesNotMatch(liveAnnouncement(view(), [session]), /read_file/);
+});
+
+test("the panel is green only while chats can reach this window", () => {
+  const up = { hasError: false, starting: false, endpointUrl: "https://x/mcp", mcpRunning: true };
+  assert.equal(panelStatus({ ...up, tunnelState: "connected" }).cls, "running");
+  assert.equal(panelStatus(up).cls, "running"); // localhost mode
+  for (const tunnelState of ["reconnecting", "error"] as const) {
+    assert.equal(panelStatus({ ...up, tunnelState }).cls, "error");
+    const html = renderHealthCard({
+      mcpRunning: true,
+      connectionMode: "public",
+      tunnelState,
+      tunnelDetail: "<HTTP 502>",
+      toolCounts: { lite: 1, core: 2, full: 3 },
+      turboOn: false,
+      sessionCount: 0,
+    });
+    assert.match(html, /&lt;HTTP 502&gt;/);
+  }
 });

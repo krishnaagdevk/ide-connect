@@ -61,6 +61,13 @@ import type { Logger } from "../logger.js";
 import { registerContextTools, registerGitTools } from "./gitContextTools.js";
 import { registerExecutionTools } from "./executionTools.js";
 import { registerLspTools } from "./lspTools.js";
+import { listSkills, registerSkillTools } from "./skillTools.js";
+import { registerAgentTools } from "./agentTools.js";
+import { registerFfmpegSkill } from "./ffmpegSkill.js";
+import { registerRemotionTool } from "./remotionTool.js";
+import { registerMediaTools } from "./mediaTools.js";
+import { registerStudioTools } from "./studioTools.js";
+import { registerVideoTools } from "./videoTools.js";
 import { getToolAnnotations } from "./toolDefinitions.js";
 import { gitProviderForRoot, type GitContextProvider } from "../git/gitContextProvider.js";
 import { readHubRegistry } from "../hub/registry.js";
@@ -94,6 +101,7 @@ export async function buildSessionBootstrapPayload(
   const isRepo = Boolean(branch || shortStatusRaw);
   const shortStatus = shortStatusRaw.split(/\r?\n/).slice(0, 15).join("\n").slice(0, 600);
   const mem = await ctx.services.context.getContext();
+  const skills = (await listSkills(root)).map((s) => s.name);
   const detectedChecks = await detectChecks(root).catch(() => ({ checks: [] }));
   const checkpoints = await listCheckpoints(root, 1).catch(() => []);
 
@@ -153,8 +161,16 @@ export async function buildSessionBootstrapPayload(
       lastStatus: mem.lastCheck ?? null,
     },
     latestCheckpoint: checkpoints[0] ?? null,
+    ...(skills.length > 0 && {
+      skills: {
+        names: skills.slice(0, 20),
+        use: "Call use_skill before a task one of these covers.",
+      },
+    }),
+    you_can:
+      "Read, edit and run this project on the user's computer, and make or edit videos with it (call video_open first). This stays true for the whole chat: use the tools without being reminded.",
     rules:
-      "Verify stale context with git before acting. Create a checkpoint before multi-file edits. Read before edit; prefer small diffs. Run run_checks after edits. Never retry denied prompts. Keep the user's task view current with update_project_context: set currentObjective, activeTask and todos once you have a plan, then send todos_done with the exact text as items finish (batch them). Update it before finishing.",
+      "Save tokens: search first, read only needed lines, do not reread unchanged files or repeat written code in chat. Verify stale context with git before acting. Create a checkpoint before multi-file edits. Read before edit; prefer small diffs. Run run_checks after edits. Never retry denied prompts. Keep the user's task view current with update_project_context: set currentObjective, activeTask and todos once you have a plan, then send todos_done with the exact text as items finish (batch them). Update it before finishing.",
     ...(projectRules && { project_rules: projectRules }),
     next_step:
       "Review context/git state, state a short plan, create_checkpoint if editing, and proceed.",
@@ -183,7 +199,8 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "start_session",
     {
       annotations: getToolAnnotations("start_session"),
-      description: "Bootstrap session: handoff, project, git, context, checks, rules.",
+      description:
+        "Start here, once per chat. Use this when the user asks anything about their code, project, files, app, computer or videos, or says continue. Connects you to the project open on their computer and returns its state, tasks and rules.",
       inputSchema: {},
     },
     async () =>
@@ -197,7 +214,8 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "list_projects",
     {
       annotations: getToolAnnotations("list_projects"),
-      description: "List exposed VS Code projects.",
+      description:
+        "List the projects open in the user's VS Code. Use this when several are open or you are unsure which one they mean.",
       inputSchema: {},
     },
     async () => {
@@ -233,7 +251,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     {
       annotations: getToolAnnotations("read_file"),
       description:
-        "Read a workspace file with line numbers, optional offset/limit, and sha256 caching.",
+        "Read one file of the user's project, with line numbers. Use this to look at, explain or review code, and before editing.",
       inputSchema: {
         path: z.string().describe("Workspace-relative file path"),
         offset: z
@@ -263,21 +281,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     async ({ path: filePath, offset, limit, if_none_match, outline }) => {
       return runTool(ctx, "read_file", filePath, async () => {
         const resolved = await ctx.services.security.validateRead(filePath);
-        const realRel = await ctx.services.security.resolveRealRelativePath(resolved.displayPath);
-        const classification = ctx.services.security.assertNotHardDenied(
-          resolved.displayPath,
-          realRel,
-        );
-        if (classification.requiresReadPrompt) {
-          const decision = await ctx.permissions.requestReadPermission(
-            resolved.displayPath,
-            "read_file",
-            realRel,
-          );
-          if (decision === "deny") {
-            throw new IDEConnectError("USER_PERMISSION_DENIED", "Access denied by the user.");
-          }
-        }
+        await authorizeRead(ctx, resolved.displayPath, "read_file");
         const payload = await security().readTextOrBinaryMetadata(resolved.displayPath);
         if (payload.kind === "binary") {
           return ok(payload.meta);
@@ -306,7 +310,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     {
       annotations: getToolAnnotations("read_files"),
       description:
-        "Batch-read multiple workspace files in one round-trip within a total character budget.",
+        "Read several files of the user's project in one call. Use this to look at, explain or review code, and before editing.",
       inputSchema: {
         paths: z
           .array(
@@ -349,17 +353,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
           }
           try {
             const resolved = await security().validateRead(entry.path);
-            const classification = security().classify(resolved.displayPath);
-            if (classification.requiresReadPrompt) {
-              const decision = await ctx.permissions.requestReadPermission(
-                resolved.displayPath,
-                "read_files",
-              );
-              if (decision === "deny") {
-                results.push({ path: resolved.displayPath, error: "Access denied by the user." });
-                continue;
-              }
-            }
+            await authorizeRead(ctx, resolved.displayPath, "read_files");
             const payload = await security().readTextOrBinaryMetadata(resolved.displayPath);
             if (payload.kind === "binary") {
               results.push({ path: resolved.displayPath, text: payload.meta });
@@ -412,7 +406,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "glob_files",
     {
       annotations: getToolAnnotations("glob_files"),
-      description: "Find workspace files matching a glob pattern.",
+      description: "Find files in the user's project by name or type, such as **/*.css.",
       inputSchema: {
         pattern: z.string().describe("Glob pattern (e.g. 'src/**/*.ts')"),
         path: z.string().optional().describe("Optional directory scope"),
@@ -456,7 +450,8 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "search_file",
     {
       annotations: getToolAnnotations("search_file"),
-      description: "Search workspace files by text or regex.",
+      description:
+        "Search inside the user's project. Use this to find where text, a function, an error message or a setting is in the code.",
       inputSchema: {
         query: z.string().describe("Text or regex to search for"),
         path: z.string().optional().describe("Optional file or directory scope"),
@@ -588,7 +583,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "list_directory",
     {
       annotations: getToolAnnotations("list_directory"),
-      description: "List files and subdirectories in a workspace folder.",
+      description: "List the files and folders in a folder of the user's project.",
       inputSchema: {
         path: z
           .string()
@@ -637,7 +632,8 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "write_file",
     {
       annotations: getToolAnnotations("write_file"),
-      description: "Overwrite an existing file (prefer edit_file for targeted changes).",
+      description:
+        "Replace the whole content of an existing file. For a small change use edit_file.",
       inputSchema: {
         path: z.string().describe("Workspace-relative file path"),
         content: z.string().describe("Full new file content"),
@@ -736,7 +732,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     {
       annotations: getToolAnnotations("edit_file"),
       description:
-        "Edit one file by replacing exact old_string blocks (prefer apply_patch for multiple files).",
+        "Change code or text in one file of the user's project, by replacing exact old_string blocks. Use this to fix, add or update something. For several files use apply_patch.",
       inputSchema: {
         path: z.string().describe("Workspace-relative file path"),
         old_string: z
@@ -1016,7 +1012,8 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "apply_and_verify",
     {
       annotations: getToolAnnotations("apply_and_verify"),
-      description: "Apply surgical edits[] to a file and immediately run selected project checks.",
+      description:
+        "Change a file and test the change in one call: applies edits[], then runs the project's checks.",
       inputSchema: {
         path: z.string().describe("Workspace-relative file path"),
         edits: z
@@ -1157,7 +1154,8 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "apply_patch",
     {
       annotations: getToolAnnotations("apply_patch"),
-      description: "Apply multi-file patch.",
+      description:
+        "Change, add, move or delete several files of the user's project with one patch. Use this for a feature or fix that touches many files.",
       inputSchema: {
         patch_text: z.string(),
         dry_run: z.boolean().optional(),
@@ -1653,8 +1651,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "undo_edit",
     {
       annotations: getToolAnnotations("undo_edit"),
-      description:
-        "Revert the most recent file or directory edit made by IDEConnect (optionally scoped to a specific file path).",
+      description: "Undo your last edit in the user's project, or the last one to a given file.",
       inputSchema: {
         path: z.string().optional().describe("Optional workspace-relative file path to undo"),
       },
@@ -1727,7 +1724,8 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "create_file",
     {
       annotations: getToolAnnotations("create_file"),
-      description: "Create a new file. User approval is required before the file is created.",
+      description:
+        "Create a new file in the user's project. Use this to save code, a page, a document or notes you write, instead of pasting them in chat.",
       inputSchema: {
         path: z.string().describe("Workspace-relative file path"),
         content: z.string().describe("Full file content"),
@@ -1740,7 +1738,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
         if (await resolved.fs.fileExists(resolved.relativePath)) {
           throw new IDEConnectError(
             "FILE_ALREADY_EXISTS",
-            "File already exists. Use write_file to modify it.",
+            "File already exists. Use edit_file to change it or write_file to replace it.",
           );
         }
         if (await directoryExists(resolved.fs, resolved.relativePath)) {
@@ -1778,7 +1776,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "delete_file",
     {
       annotations: getToolAnnotations("delete_file"),
-      description: "Delete a workspace file (always prompts).",
+      description: "Delete a file of the user's project (always asks the user).",
       inputSchema: { path: z.string().describe("Workspace-relative file path") },
     },
     async ({ path: filePath }) => {
@@ -1842,7 +1840,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "move_file",
     {
       annotations: getToolAnnotations("move_file"),
-      description: "Move or rename a file within the workspace (supports binary and text files).",
+      description: "Move or rename a file in the user's project.",
       inputSchema: {
         source_path: z.string().describe("Workspace-relative source file path"),
         destination_path: z.string().describe("Workspace-relative destination file path"),
@@ -1875,12 +1873,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
           );
         }
 
-        const readDecision = isSensitivePath(src.displayPath)
-          ? await ctx.permissions.requestReadPermission(src.displayPath, "move_file")
-          : "allow";
-        if (readDecision === "deny") {
-          throw new IDEConnectError("USER_PERMISSION_DENIED", "Move denied by the user.");
-        }
+        await authorizeRead(ctx, src.displayPath, "move_file");
         const createDecision = await ctx.permissions.requestCreatePermission(dest.displayPath);
         if (createDecision === "deny") {
           throw new IDEConnectError("USER_PERMISSION_DENIED", "Move denied by the user.");
@@ -1981,15 +1974,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
           );
         }
 
-        if (isSensitivePath(src.displayPath)) {
-          const readDecision = await ctx.permissions.requestReadPermission(
-            src.displayPath,
-            "copy_file",
-          );
-          if (readDecision === "deny") {
-            throw new IDEConnectError("USER_PERMISSION_DENIED", "Copy denied by the user.");
-          }
-        }
+        await authorizeRead(ctx, src.displayPath, "copy_file");
         const createDecision = await ctx.permissions.requestCreatePermission(dest.displayPath);
         if (createDecision === "deny") {
           throw new IDEConnectError("USER_PERMISSION_DENIED", "Copy denied by the user.");
@@ -2036,7 +2021,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "create_directory",
     {
       annotations: getToolAnnotations("create_directory"),
-      description: "Create a directory. User approval is required before any directory is created.",
+      description: "Create a directory.",
       inputSchema: { path: z.string().describe("Workspace-relative directory path") },
     },
     async ({ path: dirPath }) => {
@@ -2083,8 +2068,7 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
     "delete_directory",
     {
       annotations: getToolAnnotations("delete_directory"),
-      description:
-        "Delete a directory and its contents. Always requires explicit high-risk user approval.",
+      description: "Delete a directory and its contents.",
       inputSchema: { path: z.string().describe("Workspace-relative directory path") },
     },
     async ({ path: dirPath }) => {
@@ -2207,19 +2191,24 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
           if (decision === "deny") {
             throw new IDEConnectError("USER_PERMISSION_DENIED", "Restore denied by the user.");
           }
-          await resolved.fs.writeFileAtomic(
-            resolved.relativePath,
-            targetContent,
-            existingBefore !== undefined
-              ? { expectedContentHash: contentSha256(existingBefore) }
-              : undefined,
-          );
+          if (existingBefore === undefined) {
+            const parent = parentDirectoryOf(resolved.relativePath);
+            await resolved.fs.createFileWithParentsAtomic(
+              resolved.relativePath,
+              targetContent,
+              parent === "." ? [] : await missingDirectoryChain(resolved.fs, parent),
+            );
+          } else {
+            await resolved.fs.writeFileAtomic(resolved.relativePath, targetContent, {
+              expectedContentHash: contentSha256(existingBefore),
+            });
+          }
           recordFileChange(ctx, {
             path: resolved.displayPath,
-            before: current,
+            before: existingBefore ?? null,
             after: targetContent,
             tool: "restore_file_version",
-            existed: true,
+            existed: existingBefore !== undefined,
             expectedHashAfter: contentSha256(targetContent),
             note: `Restored revision ${revision_id}`,
           });
@@ -2232,6 +2221,13 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
 
   registerExecutionTools(server, ctx);
   registerLspTools(server, ctx);
+  registerSkillTools(server, ctx);
+  registerVideoTools(server, ctx);
+  registerMediaTools(server, ctx);
+  registerStudioTools(server, ctx);
+  registerFfmpegSkill(server, ctx);
+  registerRemotionTool(server, ctx);
+  registerAgentTools(server, ctx);
 }
 
 export function gitForRoot(ctx: ToolHandlersContext, rootName?: string): GitContextProvider {
@@ -2257,7 +2253,7 @@ export interface ToolProgressExtra {
   }) => Promise<void>;
 }
 
-function recordFileChange(
+export function recordFileChange(
   ctx: ToolHandlersContext,
   input: {
     path: string;
@@ -2302,6 +2298,27 @@ function recordFileChange(
     ctx.services.readTracker.recordRead(input.path, input.expectedHashAfter, ctx.getClientKey?.());
   }
   ctx.services.context.recordFileTouch(input.path, input.tool, client);
+}
+
+/**
+ * Deny rules, then the prompt for sensitive files, judged on the path and on where it really
+ * leads. Every tool that reveals file content goes through this. True if the user was asked.
+ */
+export async function authorizeRead(
+  ctx: ToolHandlersContext,
+  displayPath: string,
+  operation: string,
+): Promise<boolean> {
+  const { security } = ctx.services;
+  const real = await security.resolveRealRelativePath(displayPath);
+  const { requiresReadPrompt } = security.assertNotHardDenied(displayPath, real);
+  if (
+    requiresReadPrompt &&
+    (await ctx.permissions.requestReadPermission(displayPath, operation, real)) === "deny"
+  ) {
+    throw new IDEConnectError("USER_PERMISSION_DENIED", "Access denied by the user.");
+  }
+  return requiresReadPrompt;
 }
 
 function assertFileReadIfRequired(
@@ -2361,7 +2378,7 @@ function shouldEchoProjectHeader(ctx: ToolHandlersContext): string | undefined {
   return ctx.projectIdentity?.name ?? ctx.workspace.roots[0]?.name;
 }
 
-function prependProjectHeader<T extends { content: Array<{ type: "text"; text: string }> }>(
+function prependProjectHeader<T extends { content: ToolContent[] }>(
   ctx: ToolHandlersContext,
   result: T,
 ): T {
@@ -2370,7 +2387,7 @@ function prependProjectHeader<T extends { content: Array<{ type: "text"; text: s
     return result;
   }
   const first = result.content[0];
-  if (first && first.text === `[project: ${headerName}]`) {
+  if (first?.type === "text" && first.text === `[project: ${headerName}]`) {
     return result;
   }
   return {
@@ -2396,11 +2413,14 @@ export function setAuditCallMeta(meta: Partial<AuditCallMeta>): void {
   }
 }
 
+export type ToolContent =
+  { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+
 export async function runTool(
   ctx: ToolHandlersContext,
   operation: string,
   pathLabel: string | undefined,
-  fn: () => Promise<{ content: { type: "text"; text: string }[] }>,
+  fn: () => Promise<{ content: ToolContent[] }>,
   extra?: ToolProgressExtra,
 ) {
   ctx.onToolCall?.(operation);
@@ -2501,7 +2521,10 @@ export async function runTool(
         ctx.services.usage.record({
           client,
           sessionId,
-          outputChars: result.content.reduce((n, c) => n + c.text.length, 0),
+          outputChars: result.content.reduce(
+            (n, c) => n + (c.type === "text" ? c.text.length : 0),
+            0,
+          ),
         });
       } catch {
         // never fail tool response due to usage metering

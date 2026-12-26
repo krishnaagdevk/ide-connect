@@ -14,6 +14,7 @@ import {
 } from "../core/budget.js";
 import { IDEConnectError } from "../core/errors.js";
 import { authorizeCommand } from "../execution/executionSecurity.js";
+import { compactOutput } from "../execution/outputRedaction.js";
 import { gatherEnvironmentInfo } from "../execution/environmentInfo.js";
 import {
   classifyLocalPort,
@@ -37,9 +38,9 @@ import {
   previewRestoreCheckpoint,
   restoreCheckpoint,
 } from "../git/checkpoint.js";
-import { isSensitivePath, normalizeRelativePath } from "../security/sensitivePathDetector.js";
+import { normalizeRelativePath } from "../security/sensitivePathDetector.js";
 import type { ToolHandlersContext } from "./tools.js";
-import { runTool, okJson, gitForRoot, setAuditCallMeta } from "./tools.js";
+import { authorizeRead, runTool, okJson, gitForRoot, setAuditCallMeta } from "./tools.js";
 import { getToolAnnotations } from "./toolDefinitions.js";
 import { clearChatEdits } from "./unverifiedEdits.js";
 
@@ -71,7 +72,8 @@ function registerRunCommand(server: McpServer, ctx: ToolHandlersContext): void {
     "run_command",
     {
       annotations: getToolAnnotations("run_command"),
-      description: "Run a shell command in the workspace.",
+      description:
+        "Run a terminal command on the user's computer, in their project. Use this to install packages, build, run scripts or programs, or check something.",
       inputSchema: {
         command: z.string().describe("Shell command to execute"),
         cwd: z.string().optional().describe("Workspace-relative working directory"),
@@ -126,39 +128,39 @@ function registerRunCommand(server: McpServer, ctx: ToolHandlersContext): void {
           });
         }
 
-        const limitChars = clampMaxChars(max_chars, DEFAULT_COMMAND_MAX_CHARS);
-        const totalOut = outcome.stdout.length + outcome.stderr.length;
-        let outStdout = outcome.stdout;
-        let outStderr = outcome.stderr;
-        let truncated = false;
-        if (totalOut > limitChars) {
-          truncated = true;
-          const stdoutBudget = Math.floor(
-            (limitChars * outcome.stdout.length) / Math.max(1, totalOut),
-          );
-          const stderrBudget = limitChars - stdoutBudget;
-          outStdout = sliceHeadTailChars(outcome.stdout, stdoutBudget).text;
-          outStderr = sliceHeadTailChars(outcome.stderr, stderrBudget).text;
-        }
-        const usedChars = outStdout.length + outStderr.length;
+        const output = fitOutput(outcome, max_chars);
         setAuditCallMeta({ command, exitCode: outcome.exitCode });
 
         return okJson({
           status: "done",
-          command,
-          cwd: absCwd,
           exitCode: outcome.exitCode,
-          stdout: outStdout,
-          stderr: outStderr,
           timedOut: outcome.timedOut,
-          cancelled: false,
           durationMs: outcome.durationMs,
           success: outcome.success,
-          budget: buildBudgetInfo({ usedChars, limitChars, truncated }),
+          ...output,
         });
       });
     },
   );
+}
+
+/** Program output as a chat gets it: no terminal codes or repeated lines, and cut to a limit. */
+function fitOutput(
+  outcome: { stdout: string; stderr: string },
+  maxChars: number | undefined,
+  defaultChars = DEFAULT_COMMAND_MAX_CHARS,
+) {
+  const limitChars = clampMaxChars(maxChars, defaultChars);
+  const [out, err] = [compactOutput(outcome.stdout), compactOutput(outcome.stderr)];
+  const total = out.length + err.length;
+  if (total <= limitChars) {
+    return { stdout: out, stderr: err };
+  }
+  const outBudget = Math.floor((limitChars * out.length) / total);
+  const stdout = sliceHeadTailChars(out, outBudget).text;
+  const stderr = sliceHeadTailChars(err, limitChars - outBudget).text;
+  const usedChars = stdout.length + stderr.length;
+  return { stdout, stderr, budget: buildBudgetInfo({ usedChars, limitChars, truncated: true }) };
 }
 
 function registerProcessTools(server: McpServer, ctx: ToolHandlersContext): void {
@@ -166,7 +168,8 @@ function registerProcessTools(server: McpServer, ctx: ToolHandlersContext): void
     "start_process",
     {
       annotations: getToolAnnotations("start_process"),
-      description: "Start a managed shell process.",
+      description:
+        "Start a program that keeps running on the user's computer, such as a dev server or watcher.",
       inputSchema: {
         command: z.string(),
         cwd: z.string().optional(),
@@ -245,7 +248,8 @@ function registerProcessTools(server: McpServer, ctx: ToolHandlersContext): void
     "wait_for_process_output",
     {
       annotations: getToolAnnotations("wait_for_process_output"),
-      description: "Poll a process or job_id for output.",
+      description:
+        "Wait for a running command, render or job (process or job_id) and get its output.",
       inputSchema: {
         processId: z.string().optional(),
         process_id: z.string().optional(),
@@ -339,7 +343,7 @@ function registerProcessTools(server: McpServer, ctx: ToolHandlersContext): void
     "stop_process",
     {
       annotations: getToolAnnotations("stop_process"),
-      description: "Stop a managed process or job.",
+      description: "Stop a program, dev server or job you started.",
       inputSchema: {
         processId: z.string().optional().describe("Process ID"),
         process_id: z.string().optional().describe("Alias of processId"),
@@ -431,7 +435,7 @@ function registerDiagnostics(server: McpServer, ctx: ToolHandlersContext): void 
     "get_diagnostics",
     {
       annotations: getToolAnnotations("get_diagnostics"),
-      description: "Return VS Code diagnostics.",
+      description: "Get the errors and warnings VS Code shows for the user's code.",
       inputSchema: {
         file: z.string().optional(),
         errorsOnly: z.boolean().optional(),
@@ -514,7 +518,7 @@ function registerRunTests(server: McpServer, ctx: ToolHandlersContext): void {
     "run_tests",
     {
       annotations: getToolAnnotations("run_tests"),
-      description: "Run project tests.",
+      description: "Run the tests of the user's project.",
       inputSchema: {
         command: z.string().optional(),
         test: z.string().optional(),
@@ -581,36 +585,19 @@ function registerRunTests(server: McpServer, ctx: ToolHandlersContext): void {
         if (outcome.success) {
           clearChatEdits(ctx.getChatId?.() ?? ctx.getClientKey?.() ?? "default");
         }
-        const limitChars = clampMaxChars(max_chars, DEFAULT_COMMAND_MAX_CHARS);
-        const totalOut = outcome.stdout.length + outcome.stderr.length;
-        let outStdout = outcome.stdout;
-        let outStderr = outcome.stderr;
-        let truncated = false;
-        if (totalOut > limitChars) {
-          truncated = true;
-          const stdoutBudget = Math.floor(
-            (limitChars * outcome.stdout.length) / Math.max(1, totalOut),
-          );
-          const stderrBudget = limitChars - stdoutBudget;
-          outStdout = sliceHeadTailChars(outcome.stdout, stdoutBudget).text;
-          outStderr = sliceHeadTailChars(outcome.stderr, stderrBudget).text;
-        }
-        const usedChars = outStdout.length + outStderr.length;
+        // A pass is one line of news; a failure needs its details
+        const output = fitOutput(outcome, max_chars, outcome.success ? 2_000 : undefined);
         setAuditCallMeta({ command, exitCode: outcome.exitCode });
 
         return okJson({
           status: "done",
           command: cmd,
-          cwd: absCwd,
           exitCode: outcome.exitCode,
-          stdout: outStdout,
-          stderr: outStderr,
           timedOut: outcome.timedOut,
-          cancelled: false,
           durationMs: outcome.durationMs,
           success: outcome.success,
           summary,
-          budget: buildBudgetInfo({ usedChars, limitChars, truncated }),
+          ...output,
         });
       });
     },
@@ -621,7 +608,7 @@ function registerRunTests(server: McpServer, ctx: ToolHandlersContext): void {
     {
       annotations: getToolAnnotations("run_checks"),
       description:
-        "Run detected checks (typecheck, lint, build, test) and return structured failures.",
+        "Check that the user's project works: runs its typecheck, lint, build and tests, and returns what fails. Use this after edits.",
       inputSchema: {
         which: z.array(z.enum(["typecheck", "lint", "build", "test"])).optional(),
         only: z.enum(["all", "failed"]).optional(),
@@ -793,9 +780,12 @@ async function authorizeLocalHttpTarget(
     "http.allowedPorts",
     DEFAULT_ALLOWED_LOCAL_PORTS,
   );
-  const hubPort = cfg.get<number>("hub.port", 47123);
+  const hubPort = cfg.get<number>("hub.port", 39393);
   const mcpPort = cfg.get<number>("mcp.port", 47124);
-  const blockedPorts = [hubPort, mcpPort].filter((p) => Number.isInteger(p) && p > 0);
+  // mcp.port is usually 0 (any free port), so the ports really in use are blocked too
+  const blockedPorts = [hubPort, mcpPort, ...ctx.services.ownPorts].filter(
+    (p) => Number.isInteger(p) && p > 0,
+  );
   const processPorts = ctx.services.processes.findListeningServers().map((s) => s.port);
 
   const decision = classifyLocalPort(port, {
@@ -827,7 +817,7 @@ function registerHttpRequest(server: McpServer, ctx: ToolHandlersContext): void 
     {
       annotations: getToolAnnotations("http_request"),
       description:
-        "Send an HTTP request to localhost only (dev servers). Requires user approval. Response size is bounded.",
+        "Send an HTTP request to localhost only (dev servers). Response size is bounded.",
       inputSchema: {
         method: z.string(),
         url: z.string(),
@@ -979,17 +969,9 @@ function registerGitReadTools(server: McpServer, ctx: ToolHandlersContext): void
     },
     async ({ path: scope, root }) => {
       return runTool(ctx, "git_staged_diff", scope, async () => {
-        let includeSensitive = false;
-        if (scope && isSensitivePath(normalizeRelativePath(scope))) {
-          const decision = await ctx.permissions.requestReadPermission(
-            normalizeRelativePath(scope),
-            "git_staged_diff",
-          );
-          if (decision === "deny") {
-            throw new IDEConnectError("USER_PERMISSION_DENIED", "Diff denied by the user.");
-          }
-          includeSensitive = true;
-        }
+        const includeSensitive = scope
+          ? await authorizeRead(ctx, normalizeRelativePath(scope), "git_staged_diff")
+          : false;
         return ok(await gitForRoot(ctx, root).stagedDiff(scope, includeSensitive));
       });
     },
@@ -999,7 +981,7 @@ function registerGitReadTools(server: McpServer, ctx: ToolHandlersContext): void
     "create_checkpoint",
     {
       annotations: getToolAnnotations("create_checkpoint"),
-      description: "Create a non-destructive git checkpoint.",
+      description: "Save a restore point of the user's project with git, before larger changes.",
       inputSchema: {
         label: z.string().optional(),
       },
@@ -1015,7 +997,7 @@ function registerGitReadTools(server: McpServer, ctx: ToolHandlersContext): void
     "list_checkpoints",
     {
       annotations: getToolAnnotations("list_checkpoints"),
-      description: "List recent git checkpoints.",
+      description: "List the saved restore points.",
       inputSchema: {
         limit: z.number().int().min(1).max(50).optional(),
       },
@@ -1031,7 +1013,7 @@ function registerGitReadTools(server: McpServer, ctx: ToolHandlersContext): void
     "restore_checkpoint",
     {
       annotations: getToolAnnotations("restore_checkpoint"),
-      description: "Restore a saved git checkpoint (requires approval).",
+      description: "Bring the user's project back to a saved restore point.",
       inputSchema: {
         id: z.string().describe("Checkpoint ID"),
       },
@@ -1065,7 +1047,7 @@ function registerWorkspaceIntelligence(server: McpServer, ctx: ToolHandlersConte
     "get_workspace_info",
     {
       annotations: getToolAnnotations("get_workspace_info"),
-      description: "Workspace folders, project kind, git summary.",
+      description: "See which folders and what kind of project the user has open.",
       inputSchema: {},
     },
     async () =>

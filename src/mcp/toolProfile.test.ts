@@ -1,10 +1,15 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { McpTestHarness } from "../testing/mcpHarness.js";
-import { MCP_TOOL_DEFINITIONS, isToolInProfile, type ToolProfile } from "./toolDefinitions.js";
+import {
+  MCP_TOOL_DEFINITIONS,
+  isToolInProfile,
+  VIDEO_STEPS,
+  type ToolProfile,
+} from "./toolDefinitions.js";
 
 const namesIn = (profile: ToolProfile) =>
-  MCP_TOOL_DEFINITIONS.filter((t) => isToolInProfile(t.name, profile))
+  MCP_TOOL_DEFINITIONS.filter((t) => isToolInProfile(t.name, profile) && !VIDEO_STEPS.has(t.name))
     .map((t) => t.name)
     .sort();
 

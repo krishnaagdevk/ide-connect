@@ -1,8 +1,26 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { clearLiteralSecrets, redactSecrets, registerLiteralSecret } from "./outputRedaction.js";
+import {
+  clearLiteralSecrets,
+  compactOutput,
+  redactSecrets,
+  registerLiteralSecret,
+} from "./outputRedaction.js";
 
 describe("outputRedaction", () => {
+  it("drops colours, overwritten progress and long runs, and keeps everything else", () => {
+    assert.equal(
+      compactOutput("\u001b[31mFAIL\u001b[0m a\r\n10%\r50%\r100%\r\nend"),
+      "FAIL a\n100%\nend",
+    );
+    const code = "}\n}\n}\n\n\n\n\n\n  x";
+    assert.equal(compactOutput(code), code);
+    assert.equal(
+      compactOutput("a\nw\nw\nw\nw\nw\nb\nz\nz\nz\nz"),
+      "a\nw\n… [the line above 4 more times]\nb\nz\n… [the line above 3 more times]",
+    );
+  });
+
   it("redacts modern secret formats and leaves normal code intact", () => {
     const samples = [
       ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz123456"].join("-"),

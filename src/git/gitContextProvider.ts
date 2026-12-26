@@ -1,7 +1,12 @@
 import { spawn } from "node:child_process";
 import * as path from "node:path";
 import { IDEConnectError } from "../core/errors.js";
-import { isSensitivePath, normalizeRelativePath } from "../security/sensitivePathDetector.js";
+import { getConfiguredSensitiveRules } from "../security/securityEngine.js";
+import {
+  evaluateSensitivePath,
+  isSensitivePath,
+  normalizeRelativePath,
+} from "../security/sensitivePathDetector.js";
 
 const MAX_DIFF_BYTES = 256 * 1024;
 
@@ -67,7 +72,7 @@ export class GitContextProvider {
       );
     }
     const { stdout: full, truncated } = await this.runGitCapped(["show", "--stat", "--patch", rev]);
-    const filtered = includeSensitive ? full : redactSensitiveDiffSections(full);
+    const filtered = redactSensitiveDiffSections(full, includeSensitive);
     if (truncated || Buffer.byteLength(filtered, "utf8") > MAX_DIFF_BYTES) {
       return `${filtered.trim()}\n\n(show output truncated — exceeds ${MAX_DIFF_BYTES} bytes)`.trim();
     }
@@ -89,7 +94,7 @@ export class GitContextProvider {
       args.push("--", relativePath);
     }
     const out = await this.runGit(args);
-    const filtered = includeSensitive ? out : redactSensitiveDiffSections(out);
+    const filtered = redactSensitiveDiffSections(out, includeSensitive);
     return filtered.trim() || "No staged changes.";
   }
 
@@ -108,7 +113,7 @@ export class GitContextProvider {
       fullDiffArgs.push("--", relativePath);
     }
     const { stdout: full, truncated } = await this.runGitCapped(fullDiffArgs);
-    const filtered = includeSensitive ? full : redactSensitiveDiffSections(full);
+    const filtered = redactSensitiveDiffSections(full, includeSensitive);
     if (truncated || Buffer.byteLength(filtered, "utf8") > MAX_DIFF_BYTES) {
       return `${filtered.trim()}\n\n(diff truncated — exceeds ${MAX_DIFF_BYTES} bytes)`.trim();
     }
@@ -257,28 +262,39 @@ function unquoteGitPath(raw: string): string {
   return Buffer.from(bytes).toString("utf8");
 }
 
-function stripGitDiffPrefix(rawPath: string, prefix: "a/" | "b/"): string {
-  const unquoted = unquoteGitPath(rawPath);
-  return unquoted.startsWith(prefix) ? unquoted.slice(prefix.length) : unquoted;
+/** Every path a diff section names. Git quotes odd characters but not spaces. */
+function diffSectionPaths(chunk: string): string[] {
+  const header = chunk.split(/^@@/m, 1)[0];
+  const found: string[] = [];
+  for (const line of header.split(/\r?\n/)) {
+    const same = /^diff --git a\/(.+) b\/\1$/.exec(line);
+    const pair = /^diff --git ("(?:[^"\\]|\\.)+"|\S+) ("(?:[^"\\]|\\.)+"|\S+)$/.exec(line);
+    const one = /^(?:diff --(?:cc|combined)|---|\+\+\+|(?:rename|copy) (?:from|to)) (.+)$/.exec(
+      line,
+    );
+    found.push(...(same ? [same[1]] : pair ? [pair[1], pair[2]] : one ? [one[1]] : []));
+  }
+  return found.map((p) => normalizeRelativePath(unquoteGitPath(p).replace(/^[ab]\//, "")));
 }
 
-export function redactSensitiveDiffSections(diffText: string): string {
-  if (!diffText.includes("diff --git ")) {
-    return diffText;
-  }
-  const chunks = diffText.split(/(?=^diff --git )/m);
-  return chunks
+/** Hides files the user must approve first, and always those their deny rules block. */
+export function redactSensitiveDiffSections(diffText: string, includeSensitive = false): string {
+  const rules = getConfiguredSensitiveRules();
+  return diffText
+    .split(/(?=^diff --(?:git|cc|combined) )/m)
     .map((chunk) => {
-      const match = chunk.match(/^diff --git ("[^"]+"|\S+) ("[^"]+"|\S+)(?:\r?\n|$)/);
-      if (!match) {
+      if (!chunk.startsWith("diff --")) {
         return chunk;
       }
-      const pathA = normalizeRelativePath(stripGitDiffPrefix(match[1], "a/"));
-      const pathB = normalizeRelativePath(stripGitDiffPrefix(match[2], "b/"));
-      if (isSensitivePath(pathA) || isSensitivePath(pathB)) {
-        return `diff --git ${match[1]} ${match[2]}\n[Redacted sensitive file diff — use git_diff with explicit path for approval]\n`;
+      const verdicts = diffSectionPaths(chunk).map((p) => evaluateSensitivePath(p, rules));
+      const denied = verdicts.some((v) => v.hardDenied);
+      if (!denied && (includeSensitive || !verdicts.some((v) => v.sensitive))) {
+        return chunk;
       }
-      return chunk;
+      const why = denied
+        ? "blocked by the user's deny rules"
+        : "use git_diff with explicit path for approval";
+      return `${chunk.split(/\r?\n/, 1)[0]}\n[Redacted sensitive file diff — ${why}]\n`;
     })
     .join("");
 }

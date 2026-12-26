@@ -4,6 +4,12 @@ import type { Logger } from "../logger.js";
 import type { PublicTunnelHandle, PublicTunnelProvider } from "../tunnel/types.js";
 import { startHubServer, type HubServerHandle } from "./hubServer.js";
 import {
+  healthyProbeIntervalMs,
+  probeTunnel,
+  TunnelMonitor,
+  type TunnelState,
+} from "./tunnelMonitor.js";
+import {
   defaultHubBaseDir,
   getOrCreateHubSecret,
   hubLockPath,
@@ -80,7 +86,7 @@ export async function runHubDaemon(config: HubDaemonConfig): Promise<void> {
   const hubSecret = await getOrCreateHubSecret(baseDir);
   let tunnel: PublicTunnelHandle | undefined;
   let hub: HubServerHandle | undefined;
-  let tunnelMonitor: ReturnType<typeof setInterval> | undefined;
+  let monitor: TunnelMonitor | undefined;
   let shuttingDown = false;
 
   const shutdown = async () => {
@@ -88,10 +94,7 @@ export async function runHubDaemon(config: HubDaemonConfig): Promise<void> {
       return;
     }
     shuttingDown = true;
-    if (tunnelMonitor) {
-      clearInterval(tunnelMonitor);
-      tunnelMonitor = undefined;
-    }
+    monitor?.stop();
     try {
       await tunnel?.stop();
     } catch {
@@ -108,41 +111,30 @@ export async function runHubDaemon(config: HubDaemonConfig): Promise<void> {
 
   process.on("SIGTERM", () => void shutdown());
   process.on("SIGINT", () => void shutdown());
+  // Every chat goes through this process, so one bad request or tunnel error must not end it.
+  process.on("unhandledRejection", (err) => log.error(`Unhandled rejection: ${String(err)}`));
+  process.on("uncaughtException", (err) => log.error(`Uncaught exception: ${err.message}`));
 
   try {
+    const hubOptions = {
+      hubSecret,
+      baseDir,
+      requireAuth: config.requireAuth,
+      sharedTokenHash: config.sharedTokenHash,
+      namedTokenHashes: config.namedTokenHashes,
+      routeRootToFocusedWindow: config.routeRootToFocusedWindow,
+      allowedOrigins: config.allowedOrigins,
+      configHash: config.configHash,
+      idleShutdownMs: config.idleShutdownMs ?? 60_000,
+      log,
+      onIdleShutdown: shutdown,
+      onShutdownRequest: shutdown,
+    };
     try {
-      hub = await startHubServer({
-        port: config.port,
-        hubSecret,
-        baseDir,
-        requireAuth: config.requireAuth,
-        sharedTokenHash: config.sharedTokenHash,
-        namedTokenHashes: config.namedTokenHashes,
-        routeRootToFocusedWindow: config.routeRootToFocusedWindow,
-        allowedOrigins: config.allowedOrigins,
-        configHash: config.configHash,
-        idleShutdownMs: config.idleShutdownMs ?? 60_000,
-        log,
-        onIdleShutdown: shutdown,
-        onShutdownRequest: shutdown,
-      });
+      hub = await startHubServer({ ...hubOptions, port: config.port });
     } catch {
       // Fall back to an ephemeral loopback port if the preferred hub port is busy
-      hub = await startHubServer({
-        port: 0,
-        hubSecret,
-        baseDir,
-        requireAuth: config.requireAuth,
-        sharedTokenHash: config.sharedTokenHash,
-        namedTokenHashes: config.namedTokenHashes,
-        routeRootToFocusedWindow: config.routeRootToFocusedWindow,
-        allowedOrigins: config.allowedOrigins,
-        configHash: config.configHash,
-        idleShutdownMs: config.idleShutdownMs ?? 60_000,
-        log,
-        onIdleShutdown: shutdown,
-        onShutdownRequest: shutdown,
-      });
+      hub = await startHubServer({ ...hubOptions, port: 0 });
     }
 
     const startConfiguredTunnel = async (): Promise<PublicTunnelHandle | undefined> => {
@@ -151,7 +143,9 @@ export async function runHubDaemon(config: HubDaemonConfig): Promise<void> {
       }
       if (config.publicProvider === "cloudflare") {
         const { startCloudflareQuickTunnel } = await import("../cloudflare/quickTunnel.js");
-        return startCloudflareQuickTunnel(hub.port, log as Logger, config.cloudflaredPath);
+        return startCloudflareQuickTunnel(hub.port, log as Logger, config.cloudflaredPath, () =>
+          monitor?.poke(),
+        );
       }
       if (config.ngrokAuthtoken) {
         const { startNgrokTunnel } = await import("../ngrok/tunnel.js");
@@ -161,6 +155,7 @@ export async function runHubDaemon(config: HubDaemonConfig): Promise<void> {
             authtoken: config.ngrokAuthtoken,
             staticDomain: config.ngrokStaticDomain,
             allowEphemeralFallback: config.ngrokAllowEphemeralFallback ?? false,
+            onStatusChange: () => monitor?.poke(),
           },
           log as Logger,
         );
@@ -172,80 +167,33 @@ export async function runHubDaemon(config: HubDaemonConfig): Promise<void> {
       tunnel = await startConfiguredTunnel();
       if (tunnel) {
         let publicBaseUrl = tunnel.connectorUrl.replace(/\/mcp\/?$/, "");
-        await hub.setPublicTunnelInfo({
-          publicUrl: publicBaseUrl,
-          publicProvider: config.publicProvider,
-          staticDomain: config.ngrokStaticDomain,
-          tunnelState: "connected",
-        });
+        const publish = (tunnelState: TunnelState, tunnelDetail?: string) =>
+          hub?.setPublicTunnelInfo({
+            publicUrl: publicBaseUrl,
+            publicProvider: config.publicProvider,
+            staticDomain: config.ngrokStaticDomain,
+            tunnelState,
+            tunnelDetail,
+          });
+        await publish("connected");
 
-        let consecutiveFailures = 0;
-        let restartAttempts = 0;
-        let restarting = false;
-        tunnelMonitor = setInterval(async () => {
-          if (shuttingDown || restarting || !hub) {
-            return;
-          }
-          try {
-            const res = await fetch(`${publicBaseUrl}/healthz`, {
-              signal: AbortSignal.timeout(5_000),
-            });
-            if (res.ok) {
-              consecutiveFailures = 0;
-              restartAttempts = 0;
-              return;
-            }
-          } catch {
-            // probe failed
-          }
-          consecutiveFailures++;
-          if (consecutiveFailures < 2) {
-            return;
-          }
-          if (restartAttempts >= 5) {
-            await hub.setPublicTunnelInfo({
-              publicUrl: undefined,
-              publicProvider: config.publicProvider,
-              staticDomain: config.ngrokStaticDomain,
-              tunnelState: "error",
-            });
-            if (tunnelMonitor) {
-              clearInterval(tunnelMonitor);
-              tunnelMonitor = undefined;
-            }
-            return;
-          }
-
-          restarting = true;
-          restartAttempts++;
-          try {
-            await hub.setPublicTunnelInfo({
-              publicUrl: publicBaseUrl,
-              publicProvider: config.publicProvider,
-              staticDomain: config.ngrokStaticDomain,
-              tunnelState: "reconnecting",
-            });
+        monitor = new TunnelMonitor({
+          healthyIntervalMs: healthyProbeIntervalMs(config.publicProvider),
+          probe: () => probeTunnel(publicBaseUrl),
+          restart: async () => {
             await tunnel?.stop().catch(() => undefined);
-            tunnel = await startConfiguredTunnel();
-            if (tunnel) {
-              publicBaseUrl = tunnel.connectorUrl.replace(/\/mcp\/?$/, "");
-              consecutiveFailures = 0;
-              await hub.setPublicTunnelInfo({
-                publicUrl: publicBaseUrl,
-                publicProvider: config.publicProvider,
-                staticDomain: config.ngrokStaticDomain,
-                tunnelState: "connected",
-              });
+            tunnel = undefined;
+            const next = await startConfiguredTunnel();
+            if (next) {
+              tunnel = next;
+              publicBaseUrl = next.connectorUrl.replace(/\/mcp\/?$/, "");
+              await publish("reconnecting");
             }
-          } catch (err) {
-            log.warn(
-              `Hub tunnel restart attempt ${restartAttempts} failed: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          } finally {
-            restarting = false;
-          }
-        }, 30_000);
-        tunnelMonitor.unref?.();
+          },
+          publish,
+          log,
+        });
+        monitor.start();
       }
     }
   } catch (err) {

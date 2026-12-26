@@ -46,6 +46,7 @@ const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 // Local tool: tokens do not expire in practice; revoke from the sidebar instead.
 // expires_in is omitted from token responses (optional per RFC 6749) so clients never schedule a refresh.
 const REFRESH_TOKEN_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+const REFRESH_REPLY_GRACE_MS = 2 * 60_000;
 const MAX_FORM_BYTES = 64 * 1024;
 const OAUTH_CLIENTS_SECRET_KEY = "ideconnect.oauth.clients.v1";
 const OAUTH_REFRESH_SECRET_KEY = "ideconnect.oauth.refresh.v1";
@@ -76,6 +77,11 @@ export class McpOAuthHandler {
   private readonly clients = new Map<string, RegisteredClient>();
   private readonly authCodes = new Map<string, AuthCodeEntry>();
   private readonly refreshTokens = new Map<string, RefreshTokenEntry>();
+  /** Replies to just-used refresh tokens, so a client that lost the reply is not locked out. */
+  private readonly recentRefreshes = new Map<
+    string,
+    { clientId: string; grantTokenId: string; until: number; body: Record<string, unknown> }
+  >();
   private readonly registrationTimes: number[] = [];
   private loadedFromSecrets = false;
 
@@ -607,6 +613,17 @@ export class McpOAuthHandler {
     if (grantType === "refresh_token") {
       const refreshToken = params.get("refresh_token") ?? "";
       const refreshClientId = extractClientId(req, params);
+      const recent = this.recentRefreshes.get(refreshToken);
+      if (
+        recent &&
+        recent.until > Date.now() &&
+        refreshClientId === recent.clientId &&
+        this.clientSecretOk(req, params, refreshClientId) &&
+        (!this.requireAuth || (await this.auth.hasActiveGrant(recent.grantTokenId)))
+      ) {
+        sendJson(res, 200, recent.body);
+        return;
+      }
       const entry = this.refreshTokens.get(refreshToken);
       this.refreshTokens.delete(refreshToken);
       if (
@@ -655,12 +672,19 @@ export class McpOAuthHandler {
       });
       await this.persistRefreshTokens();
 
-      sendJson(res, 200, {
+      const body = {
         access_token: accessToken,
         token_type: "Bearer",
         refresh_token: nextRefreshToken,
         scope: entry.scope,
+      };
+      this.recentRefreshes.set(refreshToken, {
+        clientId: entry.clientId,
+        grantTokenId: nextGrantTokenId,
+        until: Date.now() + REFRESH_REPLY_GRACE_MS,
+        body,
       });
+      sendJson(res, 200, body);
       return;
     }
 
@@ -684,6 +708,11 @@ export class McpOAuthHandler {
 
   private pruneExpired(): void {
     const now = Date.now();
+    for (const [k, v] of this.recentRefreshes.entries()) {
+      if (v.until < now) {
+        this.recentRefreshes.delete(k);
+      }
+    }
     for (const [k, v] of this.authCodes.entries()) {
       if (v.expiresAt < now) {
         this.authCodes.delete(k);

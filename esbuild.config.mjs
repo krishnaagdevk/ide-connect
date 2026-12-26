@@ -45,6 +45,18 @@ const hubDaemonBuild = {
   logLevel: "info",
 };
 
+const motionRenderBuild = {
+  ...hubDaemonBuild,
+  entryPoints: ["src/video/motionRender.ts"],
+  outfile: "dist/motionRender.js",
+};
+
+const imageGenerateBuild = {
+  ...hubDaemonBuild,
+  entryPoints: ["src/video/imageGenerate.ts"],
+  outfile: "dist/imageGenerate.js",
+};
+
 const cliBuild = {
   entryPoints: ["src/cli/main.ts"],
   outfile: "dist/cli.js",
@@ -69,5 +81,7 @@ if (watch) {
   await esbuild.build(extensionBuild);
   await esbuild.build(uninstallBuild);
   await esbuild.build(hubDaemonBuild);
+  await esbuild.build(motionRenderBuild);
+  await esbuild.build(imageGenerateBuild);
   await esbuild.build(cliBuild);
 }

@@ -56,6 +56,15 @@ describe("applySurgicalEdit", () => {
 });
 
 describe("parseBeginPatch & applyPatchHunks", () => {
+  it("keeps the file's own text on context lines that matched loosely", () => {
+    const ops = parseBeginPatch(
+      "*** Begin Patch\n*** Update File: a.py\n@@\n if x:\n-old()\n+    new()\n tail()\n*** End Patch",
+    );
+    assert.ok(ops[0].type === "update");
+    const file = "    if x:  \n    old()\n    tail()\n";
+    assert.equal(applyPatchHunks(file, ops[0].hunks), "    if x:  \n    new()\n    tail()\n");
+  });
+
   it("parses and applies update, add, and delete directives", () => {
     const patch = [
       "*** Begin Patch",

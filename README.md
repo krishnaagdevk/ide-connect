@@ -43,11 +43,12 @@ Your workspace folder(s)
 2. Open the **IDEConnect** activity bar sidebar.
 3. Complete setup if prompted, then click **I understand, start** (workspace auto-start is opt-in per workspace via `ideconnect.autoStart`).
 4. Copy the MCP endpoint or client config:
-   - **IDEConnect: Copy MCP Endpoint (with token, for Claude)** — full URL including `access_token` (best for Claude and ChatGPT).
+   - **IDEConnect: Copy MCP Endpoint (with token, for Claude)** — full URL including `access_token` (best for Claude).
    - **IDEConnect: Copy MCP Config (for Gemini CLI)** — `mcpServers` JSON snippet (`httpUrl` + `Authorization: Bearer`) for `~/.gemini/settings.json` (or `.gemini/settings.json`).
    - Or **Copy MCP Endpoint** + **Copy MCP Authentication Token** and combine manually.
 5. In your MCP client:
-   - **Claude / ChatGPT (URL-only)**: add a **remote HTTP** connector using **No sign-in / No OAuth** and paste the **full URL with token**.
+   - **Claude (URL-only)**: add a **remote HTTP** connector using **No sign-in / No OAuth** and paste the **full URL with token**.
+   - **ChatGPT**: enable a **Public** tunnel, paste the **MCP Endpoint** (`https://.../mcp`, without token), set Authentication to **OAuth**, leave Client ID / secret and the icon empty, and paste your IDEConnect token on the sign-in page.
    - **Gemini Web (`gemini.google.com`)**: enable a **Public** tunnel (`ngrok` or `Cloudflare`), go to **Connectors → + Custom → Connect to an MCP server**, paste the **MCP Endpoint** (`https://.../mcp`, without token), leave **Client ID / Client secret** empty (or enter any Client ID), click **Next**, and authorize with your IDEConnect token on the OAuth consent page.
    - **Gemini CLI**: paste the copied JSON into `~/.gemini/settings.json`.
      Step-by-step guides for each client are in [docs/clients/compat.md](docs/clients/compat.md).
@@ -96,7 +97,7 @@ Treat the MCP token like a password—especially in URLs (history, logs, screens
 
 <!-- MCP_TOOLS_START -->
 
-## MCP tools (60)
+## MCP tools (87)
 
 All tools operate on the **authorized workspace** unless noted. Under the default `workspace-auto`, ordinary file edits apply without a prompt and safe-listed commands run unprompted; other commands, deletes and sensitive or config files **ask in VS Code** first. `ask` prompts for every change; `unrestricted` (Turbo) asks nothing.
 
@@ -195,9 +196,102 @@ All tools operate on the **authorized workspace** unless noted. Under the defaul
 | ---------------- | ----------- | ---------------------------------------------------------------- |
 | `replace_symbol` | destructive | Replace a named symbol in a file using VS Code document symbols. |
 
+### Web, other MCP servers and helpers (4)
+
+These are in the `core` and `full` profiles.
+
+| Tool             | Mode        | Description                                                                              |
+| ---------------- | ----------- | ---------------------------------------------------------------------------------------- |
+| `web_fetch`      | read-only   | Read a public web page or text file as Markdown. Private and local addresses are refused. |
+| `web_search`     | read-only   | Search the web. The query goes to [Exa](https://exa.ai); no key needed.                  |
+| `use_mcp_server` | destructive | List and call the tools of MCP servers you added in `ideconnect.mcpServers`.             |
+| `delegate_task`  | destructive | Hand a task to a helper agent, which works on its own and reports back.                  |
+
+### Skills and video (21)
+
+Chats always see `video_open`, `video_inspect` and `video_run`. The other video, picture and sound tools run through `video_run`; `video_open` explains them to the chat when you ask for a video.
+
+| Tool               | Mode      | Description                                                                                  |
+| ------------------ | --------- | -------------------------------------------------------------------------------------------- |
+| `use_skill`        | read-only | List or load skills (built-in, your own, the project's) and custom commands, and read their files. |
+| `view_image`       | read-only | Show an image file to the chat.                                                              |
+| `video_open`       | read-only | Editing guide, exact schema, current edit, media files and past renders.                     |
+| `video_inspect`    | read-only | Length, cut times, silences, loudness or frames of a media file.                             |
+| `video_transcribe` | executes  | Local speech recognition with word times for captions.                                       |
+| `video_run`        | executes  | Runs the other video, picture, voice-over and music tools; `video_open` explains them.      |
+| `video_render`     | executes  | Render `project.video.json` to a new MP4.                                                    |
+| `video_validate`   | read-only | Check `project.video.json` without rendering.                                                |
+| `media_add`        | executes  | Save an image, video or sound into `media/` from a URL, base64 or a picture the chat made.   |
+| `media_watch_downloads` | executes | Wait for chat-made pictures or video clips to land in Downloads, then copy them into `media/`. |
+| `image_generate`   | executes  | Generate a picture into `media/` with a free service, no key needed.                         |
+| `media_search`     | read-only | Find free sound effects, music and images (Openverse).                                       |
+| `media_transform`  | executes  | Crop, split or resize a copy of an image or video.                                           |
+| `tts_generate`     | executes  | Voice-over with word times for captions.                                                     |
+| `motion_render`    | executes  | Record an animated HTML page as a clip, optionally transparent.                              |
+| `remotion_render`  | executes  | List, preview or render the compositions of a Remotion (React) project.                      |
+| `video_storyboard` | executes  | Speak and time a list of scenes; writes storyboard.js and an animatic edit.                  |
+| `video_rough_cut`  | executes  | Cut pauses, fillers and retakes from talking footage into project.video.json.                |
+| `sound_generate`   | executes  | Compose original music and sound effects, without downloads.                                 |
+| `motion_still`     | executes  | See an animated page at chosen seconds, or save it as a transparent PNG.                     |
+| `video_skill`      | executes  | One finishing step from ffmpeg-skill: stabilise, denoise, colour, sync, export, checks.      |
+
 <!-- MCP_TOOLS_END -->
 
 ---
+
+## Saving chat tokens
+
+Free chats have limits, and a chat pays for its tool list and for every reply. IDEConnect keeps both small:
+
+- **Video tools load when you ask for a video.** Every chat sees 3 video tools; the details of the other 16 are only sent when a video is opened. There is nothing to switch on.
+- Test runs that pass return a short summary; failures keep their details. Terminal colours, progress bars and repeated lines are removed from command output.
+- Chats are told to search before reading, read only the lines they need, and not repeat code they already wrote to a file.
+- You can help: start a new chat for a new task (`start_session` picks up where you left off), and name the file you mean.
+
+## Making videos from a chat
+
+Put footage in a `media/` folder of the open project and ask, for example: *"Open the video project, cut the pauses from media/take1.mp4, add captions and a title, and show me a draft."*
+
+The chat writes one text file, `project.video.json`, and your computer renders it with FFmpeg into `renders/`. It can trim, join, speed up, zoom, cross-fade, add titles, captions, images, b-roll, music and voice-over, and it never changes your original files. It can also add effects (shake, glitch, flash, glow, grain, vignette), colour looks, speed ramps, camera moves and green screen, render the same edit as 9:16, 4:5, 1:1 or 16:9 around the subject, warn about text that is too short to read, speak a voice-over, find free sounds and images, and record animated HTML pages as motion graphics.
+
+- **Needed:** [FFmpeg](https://ffmpeg.org) on PATH (Windows: `winget install Gyan.FFmpeg`), or set `ideconnect.video.ffmpegPath`.
+- **For captions:** Python with `pip install faster-whisper`. The first run downloads a speech model of about 500 MB.
+- **Pictures made in the chat:** chats cannot send their pictures to your computer themselves. Click download on each picture; the chat waits for them and copies them into `media/`. IDEConnect only takes files from the last hour that carry a Gemini, ChatGPT or Grok picture name, and looks at nothing else in Downloads.
+- **Video clips from Gemini, Google Flow or Grok:** ask, for example, *"Make a 20 second reel for my bakery with AI clips"*. The chat plans the shots, makes each clip or gives you the prompt to paste, and asks you to click download. It then copies the clip into `media/` and cuts it with titles, voice and music. For clips, IDEConnect takes any new video of up to 20 seconds saved to Downloads in the last 10 minutes, so do not save other short videos meanwhile. Google currently asks for a [Google AI plan](https://support.google.com/gemini/answer/16126339) to make video in the Gemini app; [Flow](https://support.google.com/labs/answer/16526234) gives every account free daily credits.
+- **Pictures without downloading:** `image_generate` uses the free pollinations.ai service: no key, no account, nothing to pay. It makes one picture per 45 seconds at about 1024 pixels, with a small pollinations.ai mark in the corner. The prompt is sent to that public service, so keep private details out of it. Pictures made in the chat itself look better.
+- **For voice-over:** Python with `pip install edge-tts`. The text is sent to Microsoft's online voice service.
+- **For motion graphics:** Google Chrome or Microsoft Edge. Pages are recorded without internet access.
+- **For Remotion:** Node.js, Chrome or Edge, and Remotion in your video folder; the chat can install it there with your approval (about 250 MB). It runs that project's own code on your computer. Remotion is free for individuals and companies of up to 3 people; bigger companies need [a licence](https://www.remotion.dev/license).
+- **For finishing work:** Python 3.10 or newer (3.11+ recommended). The built-in [ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill) stabilises, removes noise, converts HDR, syncs microphones, exports for each platform and checks the result.
+- **Videos without footage:** the built-in [explainer-video](https://github.com/doorlessai/explainer-video) skill gives chats 132 styles for 2D, 3D, chart and map animations.
+- **Licences:** sounds and images from `media_search` can be used commercially, but some require a credit. The chat is told which.
+- **What leaves your computer:** file names, measurements, transcripts and small preview frames go to the chat. The video files do not.
+- In a git project, add `media/`, `renders/` and `.video/` to `.gitignore`.
+
+## Adding your own skills
+
+A skill is a folder with a `SKILL.md`: instructions a chat follows for one kind of work, such as your code review rules or your video style. Run **IDEConnect: Add Skill** and give a GitHub link or a folder, or write a new one. Every connected chat can then load it with `use_skill`, in all projects. They are kept in `~/.ideconnect/skills`.
+
+For one project only, put it in `.ideconnect/skills/<name>/SKILL.md`; skills in `.claude`, `.agents`, `.codex` and `.opencode` folders work too. If names clash, the project's skill wins, then yours, then the built-in one.
+
+Chats cannot add skills to your computer-wide list themselves, and a skill cannot give a chat more permissions. Still, chats follow what a skill says, so only add skills you trust.
+
+## Web, other MCP servers and helper agents
+
+Each of these asks you in VS Code first, unless Turbo Mode is on.
+
+**Other MCP servers.** Add them to your VS Code settings in the usual format. Every chat on the `core` or `full` profile can then use them through `use_mcp_server`:
+
+```json
+"ideconnect.mcpServers": {
+  "docs": { "command": "npx", "args": ["-y", "some-mcp-server"] },
+  "remote": { "url": "https://example.com/mcp" }
+}
+```
+
+On Windows, use `"command": "npx.cmd"` if `npx` is not found.
+
+**Helper agents.** `delegate_task` runs IDEConnect's built-in agent with the provider and API key you set for it (**IDEConnect: Set Agent API Key**), so it uses that key's quota, not your chat's. A `research` helper can only read; an `edit` helper follows the same approval rules as any chat. Up to three run at once.
 
 ## Task view, Pause and Stop
 
@@ -225,6 +319,7 @@ Details and client-specific connection troubleshooting: [docs/TROUBLESHOOTING.md
 | Command                                                  | Purpose                                                 |
 | -------------------------------------------------------- | ------------------------------------------------------- |
 | IDEConnect: Start / Stop / Restart                     | Control the MCP server (and optional tunnel).           |
+| IDEConnect: Add Skill                                  | Add a skill for your chats, from GitHub or a folder.    |
 | IDEConnect: Open / Show Connector                      | Open the connector panel.                               |
 | IDEConnect: Copy MCP Endpoint                          | URL without token.                                      |
 | IDEConnect: Copy MCP Endpoint (with token, for Claude) | Full authenticated URL for MCP clients.                 |
@@ -267,18 +362,22 @@ Status bar shows **IDEConnect: Local** (localhost) or **Connected** (public tunn
 
 ## Tool Profiles
 
-- `/mcp/lite` (17 tools — default for Gemini, Grok, Kimi)
-- `/mcp/core` (30 tools — default for Claude, ChatGPT, and generic clients)
+- `/mcp/lite` (24 tools — default for Gemini, Grok, Kimi)
+- `/mcp/core` (45 tools — default for Claude, ChatGPT, and generic clients)
 - `/mcp/full` (all tools)
 
 <!-- BEGIN GENERATED TOOLS -->
 | Tool | Category | Profiles |
 |---|---|---|
+| `web_fetch` | Agent | core, full |
+| `web_search` | Agent | core, full |
+| `use_mcp_server` | Agent | core, full |
+| `delegate_task` | Agent | core, full |
 | `start_session` | Context | lite, core, full |
 | `read_file` | Workspace | core, full |
 | `read_files` | Workspace | lite, core, full |
 | `search_file` | Workspace | lite, core, full |
-| `write_file` | Workspace | core, full |
+| `write_file` | Workspace | lite, core, full |
 | `edit_file` | Workspace | lite, core, full |
 | `apply_patch` | Workspace | lite, core, full |
 | `undo_edit` | Workspace | core, full |
@@ -308,7 +407,7 @@ Status bar shows **IDEConnect: Local** (localhost) or **Connected** (public tunn
 | `list_processes` | Execution | full |
 | `read_terminal` | Execution | full |
 | `get_diagnostics` | Execution | core, full |
-| `lsp_document_symbols` | Workspace | full |
+| `lsp_document_symbols` | Workspace | lite, core, full |
 | `lsp_go_to_definition` | Workspace | full |
 | `lsp_find_references` | Workspace | full |
 | `lsp_hover` | Workspace | full |
@@ -336,6 +435,27 @@ Status bar shows **IDEConnect: Local** (localhost) or **Connected** (public tunn
 | `create_checkpoint` | Git | lite, core, full |
 | `list_checkpoints` | Git | core, full |
 | `restore_checkpoint` | Git | lite, core, full |
+| `use_skill` | Context | lite, core, full |
+| `view_image` | Workspace | lite, core, full |
+| `video_open` | Video | lite, core, full |
+| `video_inspect` | Video | lite, core, full |
+| `video_transcribe` | Video | lite, core, full |
+| `video_run` | Video | lite, core, full |
+| `video_render` | Video | lite, core, full |
+| `video_validate` | Video | lite, core, full |
+| `media_add` | Video | lite, core, full |
+| `media_watch_downloads` | Video | lite, core, full |
+| `image_generate` | Video | lite, core, full |
+| `media_search` | Video | lite, core, full |
+| `media_transform` | Video | lite, core, full |
+| `tts_generate` | Video | lite, core, full |
+| `motion_render` | Video | lite, core, full |
+| `remotion_render` | Video | lite, core, full |
+| `video_storyboard` | Video | lite, core, full |
+| `video_rough_cut` | Video | lite, core, full |
+| `sound_generate` | Video | lite, core, full |
+| `motion_still` | Video | lite, core, full |
+| `video_skill` | Video | lite, core, full |
 <!-- END GENERATED TOOLS -->
 
 ## CLI Agent (`ideconnect-agent`)
